@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { GROUPS, PARTS, PRESETS } from '../src/catalog/parts.ts';
 import { COLORS } from '../src/catalog/colors.ts';
-import { SAMPLES } from '../src/import/samples.ts';
+import { SAMPLES } from './shapes.ts';
 import { build, everyPart, problems, settings } from './helpers.ts';
 
 const duck = SAMPLES[0].make();

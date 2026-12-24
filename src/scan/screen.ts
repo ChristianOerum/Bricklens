@@ -1,9 +1,12 @@
 import type { SoupMesh } from '../engine/types.ts';
 import { download } from '../export/files.ts';
-import { dialog, h, icon, slider, toast } from '../ui/dom.ts';
+import { dialog, h, icon, slider, slideTo, toast } from '../ui/dom.ts';
+import { buzz } from '../ui/motion.ts';
 import type { Pixels } from './detect.ts';
 import { lensOf } from './exif.ts';
 import type { Stroke } from './mask.ts';
+import { Missing } from '../lib.ts';
+import { neverStarted, report } from '../ui/fresh.ts';
 import { SHEET_COLORS, sheetPdf } from './mat.ts';
 import { MIN_PHOTOS, SMALL, type Seen, type Traced } from './pipeline.ts';
 import type { ScanJob } from './worker.ts';
@@ -34,7 +37,7 @@ export class ScanScreen {
       if (m.type === 'progress') { this.progress(m.f, m.label); return; }
       const w = this.waiting.get(m.n); this.waiting.delete(m.n); if (m.type === 'done') w?.ok(m.data); else w?.no(new Error(m.message));
     };
-    this.worker.onerror = () => { for (const w of this.waiting.values()) w.no(new Error('The scan stopped, probably because the device ran out of memory. Try fewer photos.')); this.waiting.clear(); };
+    this.worker.onerror = (e) => { if (neverStarted(e)) report(new Missing()); for (const w of this.waiting.values()) w.no(new Error('The scan stopped, probably because the device ran out of memory. Try fewer photos.')); this.waiting.clear(); };
     root.replaceChildren(h('div', { class: 'scan' },
       h('header', { class: 'top' }, h('button', { class: 'icon-btn', 'aria-label': 'Start page', onclick: () => this.leave() }, icon('home')), h('strong', {}, 'Scan with photos')), this.nav, this.body));
     this.draw();
@@ -51,9 +54,10 @@ export class ScanScreen {
   private progress(f: number | null, label = '') { this.bar.hidden = f === null; (this.bar.firstChild as HTMLElement).style.width = `${(f ?? 0) * 100}%`; this.barText.textContent = label; }
   private good() { return this.photos.filter((p) => !p.bad); }
 
-  private go(s: Stage) { this.stopCamera(); this.stage = s; this.draw(); scrollTo(0, 0); }
+  private go(s: Stage) { this.stopCamera(); this.stage = s; this.draw(); scrollTo(0, 0); this.body.classList.add('in'); setTimeout(() => this.body.classList.remove('in'), 600); }
   private draw() {
     const names: [Stage, string][] = [['sheet', '1. Sheet'], ['photos', '2. Photos'], ['check', '3. Check']];
+    slideTo(this.nav, 'scan', names.findIndex(([id]) => id === this.stage), 3);
     this.nav.replaceChildren(...names.map(([id, t]) => h('button', { 'aria-current': this.stage === id ? 'page' : undefined, disabled: this.busy || (id === 'check' && !this.solved), onclick: () => this.go(id) }, t)));
     this.body.replaceChildren(...(this.stage === 'sheet' ? this.sheet() : this.stage === 'photos' ? this.shoot() : this.check()));
   }
@@ -62,7 +66,7 @@ export class ScanScreen {
 
   private sheet(): Node[] {
     const seg = (items: string[], at: number, pick: (i: number) => void, label: string) => {
-      const box = h('div', { class: 'seg wide', role: 'group', 'aria-label': label }), fill = (on: number) => box.replaceChildren(...items.map((t, i) => h('button', { 'aria-pressed': String(i === on), onclick: () => { pick(i); fill(i); } }, t)));
+      const box = h('div', { class: 'seg wide', role: 'group', 'aria-label': label }), fill = (on: number) => { slideTo(box, label, on, items.length); box.replaceChildren(...items.map((t, i) => h('button', { 'aria-pressed': String(i === on), onclick: () => { pick(i); fill(i); } }, t))); };
       fill(at); return box;
     };
     return [
@@ -72,7 +76,7 @@ export class ScanScreen {
       h('p', { class: 'hint' }, 'Pick a colour your object does not have. White paper works for colourful objects; white or pale objects need a coloured sheet.'),
       h('div', { class: 'sheet-colors', role: 'group', 'aria-label': 'Sheet colour' }, ...SHEET_COLORS.map(([name, hex], i) => h('button', { 'aria-pressed': String(i === this.color), onclick: () => { this.color = i; this.draw(); } }, h('i', { style: `background:${hex}` }), name))),
       h('h3', {}, 'Paper size'), seg(['A4', 'Letter'], this.letter ? 1 : 0, (i) => { this.letter = i === 1; }, 'Paper size'),
-      h('button', { class: 'btn wide', onclick: async () => download(`marker-sheet-${SHEET_COLORS[this.color][0].toLowerCase()}.pdf`, await sheetPdf(this.letter, SHEET_COLORS[this.color][1]), 'application/pdf') }, icon('down'), 'Save the sheet as PDF'),
+      h('button', { class: 'btn wide', onclick: () => sheetPdf(this.letter, SHEET_COLORS[this.color][1]).then((b) => download(`marker-sheet-${SHEET_COLORS[this.color][0].toLowerCase()}.pdf`, b, 'application/pdf')).catch(report) }, icon('down'), 'Save the sheet as PDF'),
       h('button', { class: 'btn primary wide', onclick: () => this.go('photos') }, 'I have the sheet'),
       h('h3', {}, 'What scans well'),
       h('ul', { class: 'tips' },
@@ -122,11 +126,13 @@ export class ScanScreen {
     if (n > 5 && seen[1] < 5) need.push('Take more from halfway up.'); if (n > 8 && seen[2] < 2) need.push('Take a few from above.');
     return h('div', {}, h('strong', {}, `${n} good ${n === 1 ? 'photo' : 'photos'}`), ...(need.length ? need : ['All sides are covered.']).map((t) => h('p', { class: 'hint' }, t)));
   }
+  private newest = 0;
   private grid(remove: (p: Photo) => void, open?: (p: Photo) => void): Node {
+    const seen = this.newest; this.newest = Math.max(seen, ...this.photos.map((p) => p.id));
     return h('ul', { class: 'shots' }, ...this.photos.map((p, i) => {
       const t = h('canvas', { width: 240, height: 180, 'aria-hidden': 'true' }); this.paint(t, p);
       const note = p.bad || (p.traced?.doubt ? 'Check the outline' : '');
-      return h('li', { class: note ? 'bad' : '' }, open && p.traced ? h('button', { class: 'shot', 'aria-label': `Photo ${i + 1}: correct the outline`, onclick: () => open(p) }, t) : t, h('span', {}, note || `Photo ${i + 1}`),
+      return h('li', { class: `${note ? 'bad' : ''}${p.id > seen ? ' just' : ''}`, style: `--i:${Math.max(0, p.id - seen - 1)}` }, open && p.traced ? h('button', { class: 'shot', 'aria-label': `Photo ${i + 1}: correct the outline`, onclick: () => open(p) }, t) : t, h('span', {}, note || `Photo ${i + 1}`),
         h('button', { class: 'icon-btn', 'aria-label': `Remove photo ${i + 1}`, disabled: this.busy, onclick: () => remove(p) }, icon('close')));
     }));
   }
@@ -137,7 +143,7 @@ export class ScanScreen {
     const { w: mw, h: mh, mask } = p.traced, o = h('canvas', { width: mw, height: mh }), og = o.getContext('2d')!, d = og.createImageData(mw, mh);
     for (let i = 0; i < mask.length; i++) {
       const px = i % mw, edge = mask[i] && (px === 0 || !mask[i - 1] || px === mw - 1 || !mask[i + 1] || !mask[i - mw] || !mask[i + mw]);
-      if (edge) d.data.set([255, 184, 28, 255], i * 4); else if (!mask[i]) d.data.set([20, 38, 59, 165], i * 4);
+      if (edge) d.data.set([64, 255, 176, 255], i * 4); else if (!mask[i]) d.data.set([19, 32, 28, 165], i * 4);
     }
     og.putImageData(d, 0, 0); g.drawImage(o, x, y, w, H);
   }
@@ -178,7 +184,7 @@ export class ScanScreen {
     let auto = true, taking = false, still = 0, last: Seen | null = null;
     const autoBtn = h('button', { class: 'btn', 'aria-pressed': 'true', onclick: () => { auto = !auto; autoBtn.setAttribute('aria-pressed', String(auto)); autoBtn.textContent = auto ? 'Automatic: on' : 'Automatic: off'; } }, 'Automatic: on');
     const take = async () => {
-      if (taking) return; taking = true; flash.classList.add('on'); setTimeout(() => flash.classList.remove('on'), 160);
+      if (taking) return; taking = true; buzz(18); flash.classList.add('on'); setTimeout(() => flash.classList.remove('on'), 160);
       try { const p = await this.add(video, 'camera'); say.textContent = p.bad ? `${p.bad}. Try again.` : 'Got it. Move on to the next spot.'; this.refresh(); } catch (e) { toast((e as Error).message, true); }
       still = 0; taking = false;
     };
@@ -236,12 +242,12 @@ export class ScanScreen {
     const send = async () => { const t = await this.ask<{ traced: Traced[] }>({ type: 'brush', id: p.id, strokes: p.strokes }).catch(() => null); if (t) { this.take(t.traced); if (!lastPt) this.paint(c, p); } };
     const dab = (e: PointerEvent) => {
       const b = c.getBoundingClientRect(), x = ((e.clientX - b.left) / b.width) * c.width, y = ((e.clientY - b.top) / b.height) * c.height, from = lastPt ?? [x, y], n = Math.max(1, Math.ceil(Math.hypot(x - from[0], y - from[1]) / (r / 2)));
-      const g = c.getContext('2d')!; g.fillStyle = add ? 'rgba(255,184,28,.45)' : 'rgba(20,38,59,.6)';
+      const g = c.getContext('2d')!; g.fillStyle = add ? 'rgba(64,255,176,.5)' : 'rgba(19,32,28,.6)';
       for (let i = 1; i <= n; i++) { const q = { x: from[0] + ((x - from[0]) * i) / n, y: from[1] + ((y - from[1]) * i) / n, r, add }; cur.push(q); g.beginPath(); g.arc(q.x, q.y, r, 0, 7); g.fill(); } lastPt = [x, y];
     };
     c.addEventListener('pointerdown', (e) => { c.setPointerCapture(e.pointerId); cur = []; dab(e); }); c.addEventListener('pointermove', (e) => { if (lastPt) dab(e); });
     const end = () => { if (!lastPt) return; lastPt = null; p.strokes = [...p.strokes, ...cur]; undo.push(cur.length); send(); }; c.addEventListener('pointerup', end); c.addEventListener('pointercancel', end);
-    const mode = h('div', { class: 'seg', role: 'group', 'aria-label': 'Brush' }), fill = () => mode.replaceChildren(...([['Add', true], ['Erase', false]] as const).map(([t, v]) => h('button', { 'aria-pressed': String(add === v), onclick: () => { add = v; fill(); } }, t))); fill();
+    const mode = h('div', { class: 'seg', role: 'group', 'aria-label': 'Brush' }), fill = () => { slideTo(mode, 'brush', add ? 0 : 1, 2); mode.replaceChildren(...([['Add', true], ['Erase', false]] as const).map(([t, v]) => h('button', { 'aria-pressed': String(add === v), onclick: () => { add = v; fill(); } }, t))); }; fill();
     const d = dialog('Correct the outline', [c, h('div', { class: 'row' }, mode,
       h('button', { class: 'btn', onclick: () => { const n = undo.pop(); if (n) { p.strokes = p.strokes.slice(0, -n); send(); } } }, 'Undo'),
       h('button', { class: 'btn', onclick: () => { d.close(); this.remove(p); } }, 'Remove photo')), slider({ label: 'Brush size', min: 4, max: 80, value: r, show: (v) => `${v}`, input: (v) => { r = v; } }),

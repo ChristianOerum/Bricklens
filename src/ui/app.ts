@@ -4,6 +4,7 @@ import { availabilityKnown, isMade, setAvailability } from '../catalog/availabil
 import { bounds, type VoxelOptions } from '../engine/voxelize.ts';
 import type { CellGrid, PackResult, PackSettings, SoupMesh } from '../engine/types.ts';
 import { colorDiff } from '../engine/colorMatch.ts';
+import { lib, Missing } from '../lib.ts';
 import { ACCEPT, loadModel } from '../import/load.ts';
 import { noCleanUp, rotation, type CleanUp } from '../import/clean.ts';
 import { SAMPLES } from '../import/samples.ts';
@@ -11,7 +12,10 @@ import { countParts, makeSteps, type Step } from '../instructions/steps.ts';
 import { brickLinkXml, download, fileName, ldraw, openProject, partsCsv, saveProject, type Project } from '../export/files.ts';
 import { drawMap, lum } from '../view/map.ts';
 import { Thumbs, Viewer, stepBox } from '../view/viewer.ts';
-import { dialog, h, icon, slider, toast, toggle } from './dom.ts';
+import { dialog, fillRange, h, icon, slider, slideTo, toast, toggle } from './dom.ts';
+import { keepFresh, neverStarted, report, useUpdate } from './fresh.ts';
+import { hero } from './hero.ts';
+import { buzz, celebrate, countTo } from './motion.ts';
 import { getLast, putLast } from './store.ts';
 
 type Tab = 'object' | 'bricks' | 'build' | 'save';
@@ -19,7 +23,7 @@ type Tab = 'object' | 'bricks' | 'build' | 'save';
 export class App {
   private root = document.getElementById('app')!;
   private worker: Worker | null = null;
-  private viewer!: Viewer; private thumbs = new Thumbs();
+  private viewer!: Viewer; private stopHero: (() => void) | null = null; private thumbs = new Thumbs();
   private name = 'Model'; private mesh: SoupMesh | null = null; private grid: CellGrid | null = null;
   private clean: CleanUp = noCleanUp();
   private voxel: VoxelOptions = { size: 32, keepThin: true, brightness: 1, saturation: 1 };
@@ -39,36 +43,43 @@ export class App {
       if (r.ok && r.headers.get('content-type')?.includes('json')) this.made = await r.json();
     } catch { /* optional file */ }
     setAvailability(this.made);
-    this.home();
+    this.home(); keepFresh();
   }
   private made: Record<string, number[]> | null = null;
 
   // ------------------------------------------------------------ start page
 
   async home() {
-    const saved = this.saveNow(); this.worker?.terminate(); this.worker = null; this.job++; clearTimeout(this.timer);
+    const saved = this.saveNow(); this.leave(); this.worker?.terminate(); this.worker = null; this.job++; clearTimeout(this.timer);
     const pick = h('input', { type: 'file', accept: `${ACCEPT},.bricks`, multiple: true, hidden: true, onchange: () => { if (pick.files?.length) this.openFiles([...pick.files]); pick.value = ''; } });
-    const drop = h('button', { class: 'drop', onclick: () => pick.click() }, icon('open'), h('strong', {}, 'Open a 3D model'), h('span', {}, 'GLB, OBJ, STL, PLY, 3MF or a saved project'));
+    const way = (cls: string, ic: string, name: string, note: string, act: () => void) => h('button', { class: `way ${cls}`, onclick: act }, icon(ic), h('strong', {}, name), h('span', {}, note));
+    const scene = h('canvas', { role: 'img', 'aria-label': 'A toy lighthouse that builds itself out of bricks' }), show = h('div', { class: 'show' }, scene);
     const resume = h('div', { class: 'resume' });
     const page = h('main', { class: 'start' },
-      h('div', { class: 'hero' },
-        h('p', { class: 'brand' }, 'Bricklens'),
+      h('div', { class: 'hero' }, h('div', { class: 'copy' },
+        h('p', { class: 'brand' }, h('img', { src: './icon.svg', alt: '', width: 34, height: 34 }), 'Bricklens'),
         h('h1', {}, 'Turn any object into a brick build'),
-        h('p', { class: 'lead' }, 'Open a 3D model or scan something with your camera. You get a brick version in matching colours, a parts list and layer-by-layer instructions.')),
-      h('div', { class: 'ways' }, drop,
-        h('button', { class: 'drop', onclick: () => this.scan() }, icon('camera'), h('strong', {}, 'Scan with photos'), h('span', {}, 'Print a marker sheet and take 15 to 30 pictures'))),
-      resume,
+        h('p', { class: 'lead' }, 'Open a 3D model or scan something with your camera. You get a brick version in matching colours, a parts list and layer-by-layer instructions.'),
+        h('div', { class: 'ways' }, way('main', 'open', 'Open a 3D model', 'GLB, OBJ, STL, PLY, 3MF or a saved project', () => pick.click()),
+          way('', 'camera', 'Scan with photos', 'Print a marker sheet and take 15 to 30 pictures', () => this.scan())),
+        resume), show),
       h('section', { class: 'samples' }, h('h2', {}, 'Or try an example'),
-        h('div', { class: 'sample-row' }, ...SAMPLES.map((s) => h('button', { class: 'sample', onclick: () => this.use(s.make(), s.name, false, s.size) }, h('img', { src: `./samples/${s.id}.webp`, alt: '', width: 220, height: 180 }), s.name)))),
-      h('footer', {}, h('p', {}, 'Your models and photos stay on this device. Nothing is uploaded.'),
+        h('div', { class: 'sample-row' }, ...SAMPLES.map((s) => h('button', { class: 'sample', onclick: (e: Event) => this.example(s, e.currentTarget as HTMLElement) }, h('img', { src: `./samples/${s.id}.webp`, alt: '', width: 440, height: 360 }), h('span', {}, s.name, icon('right')))))),
+      h('footer', {}, h('p', { class: 'safe' }, icon('lock'), 'Your models and photos stay on this device. Nothing is uploaded.'),
         h('p', {}, 'LEGO® is a trademark of the LEGO Group of companies, which does not sponsor, authorize or endorse this site.')), pick);
     const over = (on: boolean) => (e: DragEvent) => { e.preventDefault(); page.classList.toggle('over', on); };
     page.addEventListener('dragover', over(true)); page.addEventListener('dragleave', over(false));
     page.addEventListener('drop', (e) => { over(false)(e); const f = [...(e.dataTransfer?.files ?? [])]; if (f.length) this.openFiles(f); });
-    this.root.replaceChildren(page);
-    await saved; const last = await getLast();
+    this.root.replaceChildren(page); this.tint(getComputedStyle(document.documentElement).getPropertyValue('--hero').trim());
+    const toy = SAMPLES.find((s) => s.id === 'lighthouse')!;
+    this.stopHero = hero(scene, toy.id, { size: toy.size, keepThin: true, brightness: 1, saturation: 1 }, { ...this.settings, parts: PARTS.map((_, i) => i), colors: COLORS.flatMap((c, i) => (c.on ? [i] : [])) }, () => show.replaceChildren(h('img', { src: './samples/lighthouse.webp', alt: '', width: 440, height: 360 })));
+    await saved; useUpdate(); const last = await getLast();
     if (last && resume.isConnected) resume.append(h('button', { class: 'resume-btn', onclick: () => { try { this.useProject(openProject(last.data)); } catch (e) { toast((e as Error).message, true); } } }, h('span', {}, 'Continue where you left off'), h('strong', {}, last.name), h('small', {}, `${last.parts} parts`), icon('right')));
   }
+
+  /** Before another screen: stop the 3D view of this one. */
+  private leave() { this.stopHero?.(); this.stopHero = null; this.viewer?.dispose(); }
+  private tint(color: string) { document.querySelector('meta[name=theme-color]')?.setAttribute('content', color); }
 
   async openFiles(files: File[]) {
     const wait = dialog('Opening', [h('p', {}, `Reading ${files[0].name}…`), h('div', { class: 'spin' })]);
@@ -77,9 +88,21 @@ export class App {
       if (p) { this.useProject(openProject(new Uint8Array(await p.arrayBuffer()))); return; }
       const m = await loadModel(files);
       this.use(m.mesh, m.name, m.zUp);
-    } catch (e) { console.error(e); toast((e as Error).message, true); } finally { wait.close(); }
+    } catch (e) { report(e); } finally { wait.close(); }
   }
-  private async scan() { const { ScanScreen } = await import('../scan/screen.ts'); new ScanScreen(this.root, () => this.home(), (mesh) => this.use(mesh, 'Scan', false, 32)); }
+  private async scan() {
+    let ScanScreen; try { ({ ScanScreen } = await lib(() => import('../scan/screen.ts'))); } catch (e) { report(e); return; }
+    this.leave(); this.tint('#f1f4f3'); new ScanScreen(this.root, () => this.home(), (mesh) => this.use(mesh, 'Scan', false, 32));
+  }
+
+  private example(s: (typeof SAMPLES)[number], tile: HTMLElement) {
+    if (document.querySelector('.sample.busy')) return;
+    tile.classList.add('busy');
+    const w = new Worker(new URL('../engine/worker.ts', import.meta.url), { type: 'module' }), end = () => { w.terminate(); tile.classList.remove('busy'); };
+    w.onmessage = (e) => { end(); if (tile.isConnected) this.use(e.data.mesh, s.name, false, s.size); };
+    w.onerror = (e) => { end(); report(neverStarted(e) ? new Missing() : e, 'This example could not be opened. Try again.'); };
+    w.postMessage({ type: 'sample', id: s.id });
+  }
 
   use(mesh: SoupMesh, name: string, zUp: boolean, size = 32) {
     this.mesh = mesh; this.grid = null; this.name = name; this.clean = noCleanUp(); this.voxel.size = size;
@@ -98,11 +121,11 @@ export class App {
   // ------------------------------------------------------------ workspace
 
   private workspace(tab: Tab, view: 'model' | 'bricks') {
-    this.tab = tab; this.view = view;
+    this.tab = tab; this.view = view; this.leave(); this.tint('#f1f4f3'); this.unseen = true; this.count = 0; this.shown = '';
     this.worker?.terminate();
     this.worker = new Worker(new URL('../engine/worker.ts', import.meta.url), { type: 'module' });
     this.worker.onmessage = (e) => this.fromWorker(e.data);
-    this.worker.onerror = () => { this.progress(null); toast('Building stopped, probably because the device ran out of memory. Try a smaller size.', true); };
+    this.worker.onerror = (e) => { this.progress(null); report(neverStarted(e) ? new Missing() : e, 'Building stopped, probably because the device ran out of memory. Try a smaller size.'); };
     if (this.made) this.worker.postMessage({ type: 'made', data: this.made });
     const canvas = h('canvas', { 'aria-label': '3D view. Drag to turn, pinch or scroll to zoom.' });
     const title = h('input', { class: 'title', value: this.name, 'aria-label': 'Project name', maxLength: 60, onchange: () => { this.name = title.value.trim() || 'Model'; this.autosave(); } });
@@ -118,16 +141,23 @@ export class App {
       if (this.tab !== 'build' || !this.result || (e.target as HTMLElement).matches('input, select, dialog *')) return;
       if (e.key === 'ArrowRight') this.goto(this.step + 1); if (e.key === 'ArrowLeft') this.goto(this.step - 1);
     };
-    this.drawTabs(); this.panel(); this.drawSeg();
+    this.drawTabs(); this.panel(); this.enter(1); this.drawSeg();
   }
+  /** The panel's new contents slide in from the side of the tab that was pressed. */
+  private enter(dir: number) {
+    const p = this.el.panel; p.style.setProperty('--dir', String(dir)); p.classList.add('in'); clearTimeout(this.enterTimer); this.enterTimer = window.setTimeout(() => p.classList.remove('in'), 700);
+  }
+  private enterTimer = 0; private unseen = true; private count = 0;
   private drawTabs() {
-    const names: [Tab, string][] = [['object', 'Object'], ['bricks', 'Bricks'], ['build', 'Build'], ['save', 'Save']];
-    this.el.tabs.replaceChildren(...names.map(([id, label]) => h('button', { 'aria-current': this.tab === id ? 'page' : undefined, disabled: !this.result && id !== 'object' && id !== 'bricks', onclick: () => this.go(id) }, label)));
+    const names: [Tab, string, string][] = [['object', 'Object', 'cube'], ['bricks', 'Bricks', 'brick'], ['build', 'Build', 'layers'], ['save', 'Save', 'down']];
+    slideTo(this.el.tabs, 'tabs', names.findIndex(([id]) => id === this.tab), 4);
+    this.el.tabs.replaceChildren(...names.map(([id, label, ic]) => h('button', { 'aria-current': this.tab === id ? 'page' : undefined, disabled: !this.result && id !== 'object' && id !== 'bricks', onclick: () => this.go(id) }, icon(ic), label)));
   }
   private go(t: Tab) {
+    const order: Tab[] = ['object', 'bricks', 'build', 'save'], dir = Math.sign(order.indexOf(t) - order.indexOf(this.tab));
     if (t !== 'build' && this.tab === 'build') { this.framed = false; this.following = false; }
     this.tab = t; this.marked = null; this.drawTabs();
-    this.setView(t === 'object' && this.mesh ? this.view : 'bricks'); this.panel(); this.el.panel.scrollTop = 0;
+    this.setView(t === 'object' && this.mesh ? this.view : 'bricks'); this.panel(); this.el.panel.scrollTop = 0; if (dir) this.enter(dir);
   }
   private setView(v: 'model' | 'bricks') {
     if (v === 'model' && !this.mesh) v = 'bricks';
@@ -139,6 +169,7 @@ export class App {
   private drawSeg() {
     const b = (v: 'model' | 'bricks', t: string) => h('button', { 'aria-pressed': String(this.view === v), onclick: () => this.setView(v) }, t);
     this.el.seg.hidden = !this.mesh || this.tab === 'build';
+    slideTo(this.el.seg, 'view', this.view === 'model' ? 0 : 1, 2);
     this.el.seg.replaceChildren(b('model', 'Original'), b('bricks', 'Bricks'));
   }
   private show(reframe = false) {
@@ -146,7 +177,9 @@ export class App {
     if (this.view !== 'bricks') return;
     this.shown = 'bricks';
     const build = this.tab === 'build';
-    this.viewer.showBricks({ result: this.result, colors: this.colors, ...(build && { stepOf: this.stepOf, step: this.step }), ...(this.marked && !build && { marked: this.marked }) }, reframe || !this.framed);
+    if (this.unseen && !build && !this.marked) { this.unseen = false; this.framed = true; this.viewer.reveal({ result: this.result, colors: this.colors }); return; }
+    this.unseen = false;
+    this.viewer.showBricks({ result: this.result, colors: this.colors, ...(build && { stepOf: this.stepOf, step: this.step, below: new Set(this.steps[this.step].under) }), ...(this.marked && !build && { marked: this.marked }) }, reframe || !this.framed);
     this.framed = true;
   }
 
@@ -167,7 +200,9 @@ export class App {
     if (m.id !== this.job) return;
     if (m.type === 'progress') this.progress(m.f, m.label);
     else if (m.type === 'error') { this.progress(null); toast(m.message, true); }
-    else { this.progress(null); this.grid = m.grid; this.framed &&= !!this.result && this.result.W === m.result.W && this.result.H === m.result.H && this.result.D === m.result.D; this.step = 0; this.setResult(m.result); if (this.tab !== 'object') this.panel(); }
+    else { this.progress(null); this.grid = m.grid; this.framed &&= !!this.result && this.result.W === m.result.W && this.result.H === m.result.H && this.result.D === m.result.D; this.step = 0; const first = !this.result; this.setResult(m.result);
+      // The first time, let the model turn into bricks by itself.
+      if (first && this.view === 'model' && this.tab === 'object') this.setView('bricks'); if (this.tab !== 'object') this.panel(); }
   }
   private setResult(r: PackResult) {
     this.result = r; this.marked = null; this.recolor(); this.resteps(); this.drawTabs(); this.summary(); this.show(); this.autosave();
@@ -192,7 +227,8 @@ export class App {
 
   private summary() {
     const r = this.result!, cm = (v: number) => v.toFixed(1).replace(/\.0$/, '');
-    this.el.sum.replaceChildren(h('b', {}, r.parts.length.toLocaleString('en')), ' parts', h('span', {}, `${cm(r.W * 0.8)} × ${cm(r.D * 0.8)} × ${cm(r.H * 0.32)} cm`));
+    const n = h('b'); countTo(n, this.count, r.parts.length); this.count = r.parts.length;
+    this.el.sum.replaceChildren(h('span', { class: 'num' }, n, ' parts'), h('span', { class: 'cm' }, `${cm(r.W * 0.8)} × ${cm(r.D * 0.8)} × ${cm(r.H * 0.32)} cm`));
     const list: HTMLElement[] = [];
     const point = (parts: number[]) => h('button', { onclick: () => { this.marked = this.marked ? null : new Set(parts); if (this.tab === 'build') this.go('bricks'); this.view = 'bricks'; this.drawSeg(); this.show(); } }, 'Show');
     const names = r.suggestions.map((id) => PARTS.find((p) => p.id === id)!.name);
@@ -248,27 +284,32 @@ export class App {
   }
 
   private openGroups = new Set<string>();
+  /** What was just switched on or off, so only that one moves when the panel is drawn again. */
+  private just = '';
   private bricksPanel(): Node[] {
-    const s = this.settings, on = new Set(s.parts);
+    const s = this.settings, on = new Set(s.parts), just = this.just; this.just = '';
+    const pressed = (key: string, act: () => void) => () => { this.just = key; act(); }, mark = (key: string) => (key === just ? ' just' : '');
     const set = (parts: Iterable<number>) => { this.settings = { ...this.settings, parts: [...parts].sort((a, b) => a - b) }; this.rebuild(); const y = this.el.panel.scrollTop; this.panel(); this.el.panel.scrollTop = y; };
-    const preset = PRESETS.map((p) => { const ids = PARTS.flatMap((q, i) => (p.test(q) ? [i] : [])); return h('button', { 'aria-pressed': String(ids.length === on.size && ids.every((i) => on.has(i))), onclick: () => set(ids) }, p.name); });
+    let chosen = -1;
+    const preset = PRESETS.map((p, at) => { const ids = PARTS.flatMap((q, i) => (p.test(q) ? [i] : [])), is = ids.length === on.size && ids.every((i) => on.has(i)); if (is) chosen = at; return h('button', { 'aria-pressed': String(is), onclick: () => set(ids) }, p.name); });
+    const presets = h('div', { class: 'seg wide', role: 'group', 'aria-label': 'Brick sets' }, ...preset); slideTo(presets, 'presets', chosen, preset.length);
     const groups = GROUPS.map((g) => {
       const ids = PARTS.flatMap((p, i) => (p.group === g.id ? [i] : [])), n = ids.filter((i) => on.has(i)).length;
-      const box = h('input', { type: 'checkbox', checked: n > 0, 'aria-label': g.name, onchange: () => set(box.checked ? [...on, ...ids] : [...on].filter((i) => !ids.includes(i))) });
+      const box = h('input', { type: 'checkbox', checked: n > 0, 'aria-label': g.name, onchange: pressed(`g${g.id}`, () => set(box.checked ? [...on, ...ids] : [...on].filter((i) => !ids.includes(i)))) });
       box.indeterminate = n > 0 && n < ids.length;
-      const grid = h('div', { class: 'parts' }), fill = () => { if (!grid.childElementCount) grid.append(...ids.map((i) => h('button', { class: 'part', 'aria-pressed': String(on.has(i)), title: `${PARTS[i].name} (${PARTS[i].id})`, onclick: () => set(on.has(i) ? [...on].filter((k) => k !== i) : [...on, i]) }, h('img', { src: this.thumbs.get(i, '#F0B323'), alt: '', width: 56, height: 56 }), h('span', {}, PARTS[i].name)))); };
+      const grid = h('div', { class: 'parts' }), fill = () => { if (!grid.childElementCount) grid.append(...ids.map((i) => h('button', { class: `part${mark(`p${i}`)}`, 'aria-pressed': String(on.has(i)), title: `${PARTS[i].name} (${PARTS[i].id})`, onclick: pressed(`p${i}`, () => set(on.has(i) ? [...on].filter((k) => k !== i) : [...on, i])) }, h('img', { src: this.thumbs.get(i, '#4FA892'), alt: '', width: 56, height: 56 }), h('span', {}, PARTS[i].name)))); };
       const d = h('details', { class: 'group', open: this.openGroups.has(g.id), ontoggle: () => { if (d.open) { this.openGroups.add(g.id); fill(); } else this.openGroups.delete(g.id); } },
-        h('summary', {}, h('label', { class: 'check', onclick: (e: Event) => e.stopPropagation() }, box, h('i')), h('span', { class: 'gname' }, g.name, h('small', {}, g.note)), h('span', { class: 'count' }, `${n}/${ids.length}`)), grid);
+        h('summary', {}, h('label', { class: `check${mark(`g${g.id}`)}`, onclick: (e: Event) => e.stopPropagation() }, box, h('i')), h('span', { class: 'gname' }, g.name, h('small', {}, g.note)), h('span', { class: 'count' }, `${n}/${ids.length}`)), grid);
       if (d.open) fill();
       return d;
     });
     const used = new Map<number, number>(); if (this.result) for (const c of this.colors) used.set(c, (used.get(c) ?? 0) + 1);
     const cset = new Set(s.colors);
     const setColors = (c: Iterable<number>) => { this.settings = { ...this.settings, colors: [...c].sort((a, b) => a - b) }; this.swaps.clear(); this.rebuild(); const y = this.el.panel.scrollTop; this.panel(); this.el.panel.scrollTop = y; };
-    const swatches = h('div', { class: 'swatches' }, ...COLORS.map((c, i) => h('button', { class: `sw${lum(c.hex) < 0.45 ? ' dark' : ''}`, style: `--c:${c.hex}`, 'aria-pressed': String(cset.has(i)), 'aria-label': c.name, title: c.name, onclick: () => setColors(cset.has(i) ? [...cset].filter((k) => k !== i) : [...cset, i]) }, cset.has(i) ? icon('check') : icon('close'))));
+    const swatches = h('div', { class: 'swatches' }, ...COLORS.map((c, i) => h('button', { class: `sw${lum(c.hex) < 0.45 ? ' dark' : ''}${mark(`c${i}`)}`, style: `--c:${c.hex}`, 'aria-pressed': String(cset.has(i)), 'aria-label': c.name, title: c.name, onclick: pressed(`c${i}`, () => setColors(cset.has(i) ? [...cset].filter((k) => k !== i) : [...cset, i])) }, cset.has(i) ? icon('check') : icon('close'))));
     const inUse = [...used].sort((a, b) => b[1] - a[1]).map(([c, n]) => h('li', {}, h('i', { class: 'dot', style: `background:${COLORS[c].hex}` }), h('span', {}, COLORS[c].name), h('small', {}, `${n}`), h('button', { class: 'link', onclick: () => this.swapDialog(c) }, 'Swap')));
     return [
-      h('h2', {}, 'Bricks'), h('div', { class: 'seg wide', role: 'group', 'aria-label': 'Brick sets' }, ...preset), ...groups,
+      h('h2', {}, 'Bricks'), presets, ...groups,
       h('h2', {}, 'Colours'), swatches,
       h('div', { class: 'row' }, h('button', { class: 'btn', onclick: () => setColors(COLORS.keys()) }, 'All on'), h('button', { class: 'btn', onclick: () => setColors(COLORS.flatMap((c, i) => (c.on ? [i] : []))) }, 'Usual colours'), h('button', { class: 'btn', onclick: () => setColors([0, 1, 2, 3]) }, 'Greys only')),
       slider({ label: 'Most colours to use', min: 0, max: 20, value: s.maxColors, show: (v) => (v ? String(v) : 'No limit'), change: (v) => { this.settings = { ...this.settings, maxColors: v }; this.rebuild(0); } }),
@@ -292,7 +333,7 @@ export class App {
   private buildPanel(): Node[] {
     if (!this.result) return [h('p', { class: 'hint' }, 'Building…')];
     const label = h('strong'), sub = h('span'), list = h('ul', { class: 'need' }), map = h('canvas', { class: 'map', 'aria-label': 'Plan of this step from above' }), under = h('p', { class: 'warn under' });
-    const range = h('input', { type: 'range', min: '0', 'aria-label': 'Step', oninput: () => this.goto(+range.value) });
+    const range = h('input', { type: 'range', min: '0', 'aria-label': 'Step', oninput: () => this.goto(+range.value, false) });
     const prev = h('button', { class: 'btn big', 'aria-label': 'Previous step', onclick: () => this.goto(this.step - 1) }, icon('left')), next = h('button', { class: 'btn primary big', onclick: () => this.goto(this.step + 1) }, 'Next', icon('right'));
     this.stepUi = { label, sub, range, list, map, under, prev, next };
     return [
@@ -302,15 +343,20 @@ export class App {
       slider({ label: 'Parts per step', min: 4, max: 60, value: this.perStep, show: (v) => (v === 60 ? 'Whole layer' : `up to ${v}`), change: (v) => { const at = this.steps[this.step].parts[0]; this.perStep = v === 60 ? 1e9 : v; this.resteps(); this.step = this.stepOf[at]; this.drawStep(); this.autosave(); } }),
     ];
   }
-  private goto(k: number) {
-    const n = Math.max(0, Math.min(this.steps.length - 1, k)); if (n === this.step) return;
-    this.step = n; this.drawStep(); this.autosave();
+  private goto(k: number, one = true) {
+    const n = Math.max(0, Math.min(this.steps.length - 1, k)), on = n > this.step; if (n === this.step) return;
+    this.step = n; this.drawStep(on ? 1 : -1); this.autosave(); if (!one) return;
+    if (on) this.viewer.fall(); buzz();
+    if (on && n === this.steps.length - 1) {
+      const b = this.el.stage.getBoundingClientRect(), used = [...new Set(this.colors)].map((c) => COLORS[c].hex);
+      celebrate(used, b.left + b.width / 2, b.top + b.height * 0.55); toast('That was the last step. Your build is finished!');
+    }
   }
-  private drawStep() {
-    const u = this.stepUi; if (!u || !this.result) return;
+  private drawStep(dir = 0) {
+    const u = this.stepUi; if (!u || !this.result) return; u.list.style.setProperty('--dir', String(dir));
     const s = this.steps[this.step], layers = this.steps[this.steps.length - 1].layer, last = this.step === this.steps.length - 1;
     u.label.textContent = `Step ${this.step + 1} of ${this.steps.length}`; u.sub.textContent = `Layer ${s.layer} of ${layers}`;
-    u.range.max = String(this.steps.length - 1); u.range.value = String(this.step); u.prev.disabled = this.step === 0; u.next.disabled = last;
+    u.range.max = String(this.steps.length - 1); u.range.value = String(this.step); fillRange(u.range); u.prev.disabled = this.step === 0; u.next.disabled = last; u.next.classList.toggle('end', last);
     u.next.firstChild!.textContent = last ? 'Done' : 'Next';
     u.list.replaceChildren(...countParts(this.final(), s.parts).map((c) => h('li', { title: COLORS[c.color].name }, h('img', { src: this.thumbs.get(c.part, COLORS[c.color].hex), alt: '', width: 64, height: 64 }), h('b', {}, `${c.n}×`), h('span', {}, PARTS[c.part].name), h('small', {}, COLORS[c.color].name))));
     u.under.hidden = !s.under.length;
@@ -322,7 +368,7 @@ export class App {
 
   private savePanel(): Node[] {
     const r = this.final(), name = fileName(this.name), list = countParts(r);
-    const card = (title: string, note: string, act: () => void, label = 'Download') => h('div', { class: 'card' }, h('div', {}, h('strong', {}, title), h('p', {}, note)), h('button', { class: 'btn', onclick: act }, icon('down'), label));
+    const card = (title: string, note: string, act: () => void, label = 'Download') => h('div', { class: 'card' }, h('div', {}, h('strong', {}, title), h('p', {}, note)), h('button', { class: 'btn get', 'aria-label': `${label}: ${title}`, onclick: act }, icon('down'), label));
     const missing = availabilityKnown() ? list.filter((c) => !isMade(c.part, c.color)) : [];
     return [
       h('h2', {}, 'Save'),
@@ -343,10 +389,10 @@ export class App {
     d.el.addEventListener('close', () => { stop = true; });
     let done = false;
     try {
-      const { makePdf } = await import('../instructions/pdf.ts');
+      const { makePdf } = await lib(() => import('../instructions/pdf.ts'));
       const b = await makePdf({ name: this.name, result: this.result!, colors: this.colors, steps: this.steps, stepOf: this.stepOf, viewer: this.viewer, thumbs: this.thumbs, letter, cancelled: () => stop, progress: (v) => { f.style.width = `${v * 100}%`; info.textContent = `Drawing the steps… ${Math.round(v * 100)}%`; } });
       if (b) { download(`${fileName(this.name)}.pdf`, b, 'application/pdf'); done = true; }
-    } catch (e) { console.error(e); toast('The PDF could not be made. For very large models, use more parts per step.', true); }
+    } catch (e) { report(e, 'The PDF could not be made. For very large models, use more parts per step.'); }
     d.el.isConnected && d.close(); this.viewer.resize(); this.show(true); if (done) toast('PDF saved.');
   }
 }

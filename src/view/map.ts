@@ -17,7 +17,7 @@ export function drawMap(cv: HTMLCanvasElement, r: PackResult, colors: Int16Array
   const g = cv.getContext('2d')!; g.scale(dpr, dpr); g.fillStyle = '#FFFFFF'; g.fillRect(0, 0, cw, ch);
   const X = (x: number) => m + (x - x0) * u, Z = (z: number) => m + (z - z0) * u;
 
-  g.strokeStyle = '#DCE4EA'; g.lineWidth = 1; g.beginPath();
+  g.strokeStyle = '#DFE6E3'; g.lineWidth = 1; g.beginPath();
   for (let x = x0; x <= x1; x++) { g.moveTo(X(x), Z(z0)); g.lineTo(X(x), Z(z1)); }
   for (let z = z0; z <= z1; z++) { g.moveTo(X(x0), Z(z)); g.lineTo(X(x1), Z(z)); }
   g.stroke();
@@ -45,17 +45,17 @@ export function drawMap(cv: HTMLCanvasElement, r: PackResult, colors: Int16Array
       if (!a || !cells.has(c - 1)) { g.moveTo(x, z); g.lineTo(x, z + u); } if (!cells.has(c + 1)) { g.moveTo(x + u, z); g.lineTo(x + u, z + u); }
       if (!b || !cells.has(c - 32)) { g.moveTo(x, z); g.lineTo(x + u, z); } if (!cells.has(c + 32)) { g.moveTo(x, z + u); g.lineTo(x + u, z + u); }
     }
-    g.setLineDash(under.has(i) ? [4, 3] : []); g.strokeStyle = under.has(i) ? '#D3480B' : '#14263B'; g.lineWidth = Math.max(1.4, u * 0.09); g.stroke(); g.setLineDash([]);
+    g.setLineDash(under.has(i) ? [4, 3] : []); g.strokeStyle = under.has(i) ? '#D3480B' : '#13201C'; g.lineWidth = Math.max(1.4, u * 0.09); g.stroke(); g.setLineDash([]);
     const line = dark ? 'rgba(255,255,255,.55)' : 'rgba(20,38,59,.45)';
     if (u > 5) for (const [a, b] of t.studs) disc(p.x + a, p.z + b, line);
     // Arrow towards the low side of slopes.
     const def = PARTS[p.part], sh = def.shape;
     if (sh.kind === 'profile' && !['93273', '49307', '35464', '3044', '3043', '3041'].includes(def.id)) {
       const [ax, az] = turn(def.w, def.d, p.rot, def.w / 2, def.d > 1 ? def.d - 1.1 : 0.2), [bx, bz] = turn(def.w, def.d, p.rot, def.w / 2, def.d - 0.2);
-      arrow(g, X(p.x + ax), Z(p.z + az), X(p.x + bx), Z(p.z + bz), u, dark ? '#FFFFFF' : '#14263B');
+      arrow(g, X(p.x + ax), Z(p.z + az), X(p.x + bx), Z(p.z + bz), u, dark ? '#FFFFFF' : '#13201C');
     }
   }
-  g.fillStyle = '#4A5B6C'; g.font = '500 11px "Rubik Variable", sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.fillStyle = '#56645F'; g.font = '500 11px "Rubik Variable", sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
   const every = u < 8 ? 10 : u < 16 ? 5 : 2;
   for (let x = x0; x < x1; x++) if ((x + 1) % every === 0 || x === x0) g.fillText(String(x + 1), X(x + 0.5), m / 2);
   for (let z = z0; z < z1; z++) if ((z + 1) % every === 0 || z === z0) g.fillText(String(z + 1), m / 2, Z(z + 0.5));

@@ -1,5 +1,5 @@
 import { expect } from 'vitest';
-import { SAMPLES } from '../src/import/samples.ts';
+import { SAMPLES } from './shapes.ts';
 import type { SoupMesh } from '../src/engine/types.ts';
 import { buildShape } from '../src/scan/carve.ts';
 import { ScanSet, SMALL } from '../src/scan/pipeline.ts';

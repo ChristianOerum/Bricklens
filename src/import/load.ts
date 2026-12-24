@@ -2,6 +2,7 @@ import {
   Color, LoadingManager, Matrix4, Mesh, Points, SRGBColorSpace, SkinnedMesh, Vector2, Vector3,
   type BufferGeometry, type Material, type MeshStandardMaterial, type Object3D, type Texture,
 } from 'three';
+import { lib, Missing } from '../lib.ts';
 import type { MaterialData, SoupMesh, TextureData } from '../engine/types.ts';
 
 export const ACCEPT = '.glb,.gltf,.obj,.stl,.ply,.3mf,.zip,.mtl,.bin,.png,.jpg,.jpeg,.webp';
@@ -11,13 +12,24 @@ const leaf = (n: string) => decodeURIComponent(n).split(/[\\/]/).pop()!.toLowerC
 
 export class LoadError extends Error {}
 
+const LIBS = {
+  zip: () => import('fflate'),
+  gltf: () => Promise.all([import('three/examples/jsm/loaders/GLTFLoader.js'), import('three/examples/jsm/loaders/DRACOLoader.js'), import('three/examples/jsm/libs/meshopt_decoder.module.js')]),
+  obj: () => Promise.all([import('three/examples/jsm/loaders/OBJLoader.js'), import('three/examples/jsm/loaders/MTLLoader.js')]),
+  stl: () => import('three/examples/jsm/loaders/STLLoader.js'),
+  ply: () => import('three/examples/jsm/loaders/PLYLoader.js'),
+  mf: () => import('three/examples/jsm/loaders/3MFLoader.js'),
+};
+/** Fetch the readers for all formats ahead of time. */
+export const warmLoaders = () => Promise.all(Object.values(LIBS).map((l) => l()));
+
 /** Read one model, or a model with its texture files (loose or zipped). */
 export async function loadModel(files: File[]): Promise<{ mesh: SoupMesh; name: string; zUp: boolean }> {
   const all = new Map<string, Uint8Array>();
   for (const f of files) {
     const data = new Uint8Array(await f.arrayBuffer());
     if (ext(f.name) === 'zip') {
-      const { unzipSync } = await import('fflate');
+      const { unzipSync } = await lib(LIBS.zip);
       let inner: Record<string, Uint8Array>;
       try { inner = unzipSync(data, { filter: (e) => !e.name.endsWith('/') && !e.name.includes('__MACOSX') && e.originalSize < 6e8 }); }
       catch { throw new LoadError('That zip file could not be opened. Try exporting it again.'); }
@@ -44,7 +56,7 @@ export async function loadModel(files: File[]): Promise<{ mesh: SoupMesh; name: 
     const mesh = flatten(root);
     return { mesh, name: leaf(main).replace(/\.\w+$/, ''), zUp: ['stl', '3mf'].includes(ext(main)) };
   } catch (e) {
-    if (e instanceof LoadError) throw e;
+    if (e instanceof LoadError || e instanceof Missing) throw e;
     console.error(e);
     throw new LoadError(`This ${ext(main).toUpperCase()} file could not be read. It may be damaged or use a feature that is not supported.`);
   } finally { urls.forEach((u) => URL.revokeObjectURL(u)); }
@@ -53,8 +65,7 @@ export async function loadModel(files: File[]): Promise<{ mesh: SoupMesh; name: 
 async function parse(kind: string, buf: ArrayBuffer, manager: LoadingManager, files: Map<string, Uint8Array>): Promise<Object3D> {
   switch (kind) {
     case 'glb': case 'gltf': {
-      const [{ GLTFLoader }, { DRACOLoader }, { MeshoptDecoder }] = await Promise.all([
-        import('three/examples/jsm/loaders/GLTFLoader.js'), import('three/examples/jsm/loaders/DRACOLoader.js'), import('three/examples/jsm/libs/meshopt_decoder.module.js')]);
+      const [{ GLTFLoader }, { DRACOLoader }, { MeshoptDecoder }] = await lib(LIBS.gltf);
       const draco = new DRACOLoader().setDecoderPath(new URL('draco/', document.baseURI).href);
       const l = new GLTFLoader(manager).setDRACOLoader(draco).setMeshoptDecoder(MeshoptDecoder);
       const g = await l.parseAsync(kind === 'glb' ? buf : new TextDecoder().decode(buf), '');
@@ -62,19 +73,19 @@ async function parse(kind: string, buf: ArrayBuffer, manager: LoadingManager, fi
       return g.scene;
     }
     case 'obj': {
-      const [{ OBJLoader }, { MTLLoader }] = await Promise.all([import('three/examples/jsm/loaders/OBJLoader.js'), import('three/examples/jsm/loaders/MTLLoader.js')]);
+      const [{ OBJLoader }, { MTLLoader }] = await lib(LIBS.obj);
       const l = new OBJLoader(manager), mtl = [...files.keys()].find((k) => k.endsWith('.mtl'));
       if (mtl) { const m = new MTLLoader(manager).parse(new TextDecoder().decode(files.get(mtl)!), ''); m.preload(); l.setMaterials(m); }
       return l.parse(new TextDecoder().decode(buf));
     }
-    case 'stl': { const { STLLoader } = await import('three/examples/jsm/loaders/STLLoader.js'); return new Mesh(new STLLoader().parse(buf)); }
+    case 'stl': { const { STLLoader } = await lib(LIBS.stl); return new Mesh(new STLLoader().parse(buf)); }
     case 'ply': {
-      const { PLYLoader } = await import('three/examples/jsm/loaders/PLYLoader.js');
+      const { PLYLoader } = await lib(LIBS.ply);
       const g = new PLYLoader().parse(buf);
       if (!g.index) throw new LoadError('This PLY file is a cloud of points without a surface. Export the scan as a mesh, for example GLB.');
       return new Mesh(g);
     }
-    default: { const { ThreeMFLoader } = await import('three/examples/jsm/loaders/3MFLoader.js'); return new ThreeMFLoader(manager).parse(buf); }
+    default: { const { ThreeMFLoader } = await lib(LIBS.mf); return new ThreeMFLoader(manager).parse(buf); }
   }
 }
 

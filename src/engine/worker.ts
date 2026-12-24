@@ -2,10 +2,12 @@ import { clean, type CleanUp } from '../import/clean.ts';
 import { voxelize, type VoxelOptions } from './voxelize.ts';
 import { pack } from './pack.ts';
 import { setAvailability } from '../catalog/availability.ts';
+import { SAMPLES } from '../import/samples.ts';
 import type { CellGrid, PackSettings, SoupMesh } from './types.ts';
 
 export type Job =
   | { type: 'mesh'; mesh: SoupMesh }
+  | { type: 'sample'; id: string }
   | { type: 'grid'; grid: CellGrid }
   | { type: 'made'; data: Record<string, number[]> }
   | { type: 'build'; id: number; clean: CleanUp; voxel: VoxelOptions; settings: PackSettings };
@@ -18,6 +20,8 @@ class Stale extends Error {}
 self.onmessage = async (e: MessageEvent<Job>) => {
   const j = e.data;
   if (j.type === 'mesh') { mesh = j.mesh; grid = null; gridKey = ''; latest = Infinity; return; }
+  // Example models take a moment to sculpt, so that happens here and the page keeps moving.
+  if (j.type === 'sample') { mesh = SAMPLES.find((s) => s.id === j.id)!.make(); grid = null; gridKey = ''; latest = Infinity; post({ type: 'sample', mesh }); return; }
   if (j.type === 'grid') { mesh = null; grid = j.grid; gridKey = 'fixed'; latest = Infinity; return; }
   if (j.type === 'made') { setAvailability(j.data); return; }
   latest = j.id;

@@ -1,7 +1,7 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { PARTS, TURNED, partIndex, turned } from '../src/catalog/parts.ts';
 import { COLORS } from '../src/catalog/colors.ts';
-import { SAMPLES } from '../src/import/samples.ts';
+import { SAMPLES } from './shapes.ts';
 import { countParts, makeSteps } from '../src/instructions/steps.ts';
 import { brickLinkXml, ldraw, ldrawLine, openProject, partsCsv, saveProject } from '../src/export/files.ts';
 import type { PackResult, CellGrid } from '../src/engine/types.ts';

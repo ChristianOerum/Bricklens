@@ -5,6 +5,7 @@ import {
 } from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { COLORS } from '../catalog/colors.ts';
+import { calm, easeOut } from '../ui/motion.ts';
 import { PARTS, turned } from '../catalog/parts.ts';
 import { PLATE, bounds } from '../engine/voxelize.ts';
 import { rotation, type CleanUp } from '../import/clean.ts';
@@ -19,6 +20,10 @@ export interface BrickView {
   stepOf?: Int32Array; step?: number;
   /** Parts to point out in red. */
   marked?: Set<number>;
+  /** Parts of this step that are pushed on from below. */
+  below?: Set<number>;
+  /** Show only parts that start at or under this height. */
+  upTo?: number;
 }
 
 const EDGE = /* glsl */ `
@@ -30,7 +35,7 @@ export class Viewer {
   scene = new Scene(); camera = new PerspectiveCamera(32, 1, 0.1, 5000);
   renderer: WebGLRenderer; controls: OrbitControls;
   private model = new Group(); private sun = new DirectionalLight(0xffffff, 2.1); private floor: Mesh;
-  private queued = false;
+  private queued = false; private sizes: ResizeObserver; private gone = false; private drawn = 0;
   private bricks: { result: PackResult; bodies: Map<number, { mesh: InstancedMesh; edges: LineSegments; cap: number }>; studs: InstancedMesh; owner: Int32Array; full: Uint8Array } | null = null;
 
   constructor(public canvas: HTMLCanvasElement) {
@@ -41,12 +46,14 @@ export class Viewer {
     this.camera.position.set(0.62, 0.42, 0.8);
     this.controls = new OrbitControls(this.camera, canvas);
     this.controls.addEventListener('change', () => this.draw());
+    this.controls.addEventListener('start', () => { this.halt('camera'); this.goal = null; });
+    this.controls.enableDamping = true; this.controls.dampingFactor = 0.12;
     this.controls.maxPolarAngle = Math.PI * 0.95;
     this.floor = new Mesh(new PlaneGeometry(1, 1).rotateX(-Math.PI / 2), new ShadowMaterial({ opacity: 0.16 }));
     this.floor.receiveShadow = true;
     this.sun.castShadow = true; this.sun.shadow.mapSize.set(2048, 2048); this.sun.shadow.bias = -0.0008; this.sun.shadow.normalBias = 0.03;
-    this.scene.add(new HemisphereLight(0xffffff, 0xb8c4cf, 1.5), new AmbientLight(0xffffff, 0.35), this.sun, this.sun.target, this.floor, this.model);
-    new ResizeObserver(() => this.resize()).observe(canvas.parentElement!);
+    this.scene.add(new HemisphereLight(0xffffff, 0xc0cac6, 1.5), new AmbientLight(0xffffff, 0.35), this.sun, this.sun.target, this.floor, this.model);
+    this.sizes = new ResizeObserver(() => this.resize()); this.sizes.observe(canvas.parentElement!);
     canvas.addEventListener('webglcontextrestored', () => this.draw());
     this.resize();
   }
@@ -56,12 +63,32 @@ export class Viewer {
     this.renderer.setSize(w, h, false); this.camera.aspect = w / h; this.camera.updateProjectionMatrix(); this.draw();
   }
   draw() {
-    if (this.queued) return; this.queued = true;
-    requestAnimationFrame(() => { this.queued = false; this.renderer.render(this.scene, this.camera); });
+    if (this.queued || this.gone) return; this.queued = true;
+    requestAnimationFrame((now) => {
+      this.queued = false; if (this.gone) return;
+      // Lets a turn glide to a stop: while it still moves, this asks for the next picture.
+      this.controls.update(Math.min(0.05, (now - this.drawn) / 1000)); this.drawn = now;
+      this.renderer.render(this.scene, this.camera);
+    });
   }
+  /** Free the graphics memory. Browsers allow only a few 3D views at a time. */
+  dispose() {
+    if (this.gone) return; this.gone = true; for (const s of [...this.tweens.keys()]) this.halt(s);
+    this.sizes.disconnect(); this.controls.dispose(); this.clear(); this.renderer.dispose(); this.renderer.forceContextLoss();
+  }
+  spin(on: boolean) { this.controls.autoRotate = on && !calm(); this.draw(); }
+
+  private tweens = new Map<string, number>();
+  /** Runs f from 0 to 1. Goes straight to the end when motion is unwanted or nobody can see it. */
+  private tween(slot: string, ms: number, f: (t: number) => void) {
+    this.halt(slot); if (calm() || document.hidden) { f(1); return; }
+    const t0 = performance.now(), go = (now: number) => { const t = Math.max(0, Math.min(1, (now - t0) / ms)); if (t < 1) this.tweens.set(slot, requestAnimationFrame(go)); else this.tweens.delete(slot); f(t); };
+    this.tweens.set(slot, requestAnimationFrame(go));
+  }
+  private halt(slot: string) { const id = this.tweens.get(slot); if (id !== undefined) cancelAnimationFrame(id); this.tweens.delete(slot); }
   /** Look at a box standing on the ground. */
   frame(size: [number, number, number], keepAngle = false) {
-    this.all = [[-size[0] / 2, 0, -size[2] / 2], [size[0] / 2, size[1], size[2] / 2]]; this.lastFit = 0;
+    this.halt('camera'); this.goal = null; this.all = [[-size[0] / 2, 0, -size[2] / 2], [size[0] / 2, size[1], size[2] / 2]]; this.lastFit = 0;
     const c = new Vector3(0, size[1] / 2, 0), r = Math.hypot(...size) / 2;
     const fov = (this.camera.fov * Math.PI) / 180, half = Math.min(fov / 2, Math.atan(Math.tan(fov / 2) * this.camera.aspect));
     const dir = keepAngle ? this.camera.position.clone().sub(this.controls.target).normalize() : new Vector3(0.62, 0.42, 0.8).normalize();
@@ -135,12 +162,32 @@ export class Viewer {
 
   // ------------------------------------------------------------ bricks
 
-  showBricks(v: BrickView, reframe: boolean) {
+  showBricks(v: BrickView, reframe: boolean) { this.halt('reveal'); this.halt('fall'); this.place(v, reframe); }
+  /** The build grows from the ground up. */
+  reveal(v: BrickView, ms = 1100) {
+    this.halt('reveal'); this.halt('fall'); const H = v.result.H; let at = -1;
+    if (v.result.parts.length > 5000 || calm() || document.hidden) { this.place(v, true); return; }
+    this.place({ ...v, upTo: -1 }, true);
+    this.tween('reveal', ms, (t) => { const y = t === 1 ? H : Math.floor(easeOut(t) * H); if (y !== at) { at = y; this.place(t === 1 ? v : { ...v, upTo: y }, false); } });
+  }
+  private falling: { at: { array: ArrayLike<number>; needsUpdate: boolean }; k: number; y: number; n: number; from: number }[] = [];
+  /** The new parts of a step come down onto the build, or up from below. */
+  fall() {
+    const f = this.falling, n = f.length ? f[f.length - 1].n + 1 : 0; if (!n) return;
+    const gap = Math.min(45, 260 / n), one = 340, all = one + gap * (n - 1);
+    const put = (t: number) => {
+      for (const q of f) { const u = Math.max(0, Math.min(1, (t * all - q.n * gap) / one)); (q.at.array as Float32Array)[q.k * 16 + 13] = q.y + q.from * (1 - easeOut(u)); q.at.needsUpdate = true; }
+      this.shadow(); this.draw();
+    };
+    put(0); this.tween('fall', all, put);
+  }
+  private place(v: BrickView, reframe: boolean) {
     const r = v.result;
     if (this.bricks?.result !== r) this.makeBricks(r);
     const b = this.bricks!, N = r.parts.length, { W, D, H } = r, L = W * D;
-    const cur = v.step ?? Infinity, shown = (i: number) => !v.stepOf || v.stepOf[i] <= cur;
-    const m = new Matrix4(), col = new Color(), pale = new Color('#E8EEF3'), fresh = !!v.stepOf && cur !== Infinity;
+    const cur = v.step ?? Infinity, top = v.upTo ?? Infinity, shown = (i: number) => (!v.stepOf || v.stepOf[i] <= cur) && r.parts[i].y <= top;
+    const falling: typeof this.falling = this.falling = []; let order = -1;
+    const m = new Matrix4(), col = new Color(), pale = new Color('#EEF2F0'), fresh = !!v.stepOf && cur !== Infinity;
     const count = new Map<number, number>(); let studs = 0;
     const open = (x: number, y: number, z: number) => {
       if (x < 0 || y < 0 || z < 0 || x >= W || y >= H || z >= D) return true;
@@ -162,18 +209,20 @@ export class Viewer {
       const dark = col.r + col.g + col.b < 0.25;
       if (v.marked?.size) { if (v.marked.has(i)) col.set('#E5261F'); else col.lerp(pale, 0.72); }
       else if (!isNew) col.lerp(pale, 0.68);
-      const e = b.bodies.get(p.part)!, k = count.get(p.part) ?? 0; count.set(p.part, k + 1);
+      let under = false; for (let k = 0; k < t.n && !under; k++) under = t.dy[k] === 0 && open(p.x + t.dx[k], p.y - 1, p.z + t.dz[k]);
+      const kind = p.part * 2 + Number(under), e = b.bodies.get(kind)!, k = count.get(kind) ?? 0; count.set(kind, k + 1);
       m.makeRotationY((p.rot * Math.PI) / 2).setPosition(p.x + t.w / 2 - W / 2, p.y * PLATE, p.z + t.d / 2 - D / 2);
       e.mesh.setMatrixAt(k, m); e.mesh.setColorAt(k, col);
       const g = e.edges.geometry as InstancedBufferGeometry;
       (g.attributes.place as InstancedBufferAttribute).array.set(m.elements, k * 16);
-      const strong = fresh && isNew;
+      const strong = fresh && isNew, from = v.below?.has(i) ? -2.2 : 2.6;
+      if (strong) { order++; for (const at of [e.mesh.instanceMatrix, g.attributes.place as InstancedBufferAttribute]) falling.push({ at, k, y: p.y * PLATE, n: order, from }); }
       (g.attributes.tint as InstancedBufferAttribute).array.set(dark && isNew ? [0.75, 0.8, 0.85, strong ? 0.75 : 0.28] : [0.05, 0.08, 0.12, strong ? 0.95 : isNew ? 0.3 : 0.13], k * 4);
       for (const [a, c] of t.studs) {
         const x = p.x + a, y = p.y + t.h, z = p.z + c;
         if (!open(x, y, z) && y < H) continue;
         m.makeTranslation(x + 0.5 - W / 2, y * PLATE - 0.005, z + 0.5 - D / 2);
-        b.studs.setMatrixAt(studs, m); sc.setXYZ(studs++, col.r, col.g, col.b);
+        b.studs.setMatrixAt(studs, m); if (strong) falling.push({ at: b.studs.instanceMatrix, k: studs, y: y * PLATE - 0.005, n: order, from }); sc.setXYZ(studs++, col.r, col.g, col.b);
       }
     }
     for (const [part, e] of b.bodies) {
@@ -194,16 +243,17 @@ export class Viewer {
       for (let k = 0; k < t.n; k++) { const c = p.x + t.dx[k] + (p.z + t.dz[k]) * r.W + (p.y + t.dy[k]) * L; owner[c] = i; full[c] = t.bits[k] === 0xffffffff ? 1 : 0; }
     });
     const bodies = new Map<number, { mesh: InstancedMesh; edges: LineSegments; cap: number }>();
-    const plastic = () => new MeshStandardMaterial({ roughness: 0.42, metalness: 0, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 });
-    for (const [part, cap] of total) {
-      const { body, edges } = partGeometry(part), mesh = new InstancedMesh(body, plastic(), cap);
+    const plastic = () => new MeshStandardMaterial({ vertexColors: true, roughness: 0.42, metalness: 0, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 });
+    // Two versions of each part: closed, and with its hollow underside for where that can be seen.
+    for (const [part, cap] of total) for (const under of [false, true]) {
+      const { body, edges } = partGeometry(part, under), mesh = new InstancedMesh(body, plastic(), cap);
       mesh.instanceMatrix.setUsage(DynamicDrawUsage); mesh.setColorAt(0, new Color(1, 1, 1));
       mesh.castShadow = mesh.receiveShadow = true; mesh.frustumCulled = false;
       const g = new InstancedBufferGeometry(); g.setAttribute('position', edges.attributes.position);
       g.setAttribute('place', new InstancedBufferAttribute(new Float32Array(cap * 16), 16)); g.setAttribute('tint', new InstancedBufferAttribute(new Float32Array(cap * 4), 4));
       const e = new LineSegments(g, new ShaderMaterial({ vertexShader: EDGE, fragmentShader: 'varying vec4 vTint; void main() { gl_FragColor = vTint; }', transparent: true, depthWrite: false }));
       e.frustumCulled = false; e.userData.own = true; e.renderOrder = 1;
-      this.model.add(mesh, e); bodies.set(part, { mesh, edges: e, cap });
+      this.model.add(mesh, e); bodies.set(part * 2 + Number(under), { mesh, edges: e, cap });
     }
     const s = new InstancedMesh(studGeometry(), plastic(), Math.max(1, studs));
     s.setColorAt(0, new Color(1, 1, 1)); s.castShadow = false; s.receiveShadow = true; s.frustumCulled = false;
@@ -213,6 +263,7 @@ export class Viewer {
 
   /** Picture of the current scene at a fixed size, for the PDF, zoomed to a box (or to everything). */
   snapshot(w: number, h: number, box?: Box): string {
+    for (const s of [...this.tweens.keys()]) this.halt(s); this.goal = null;
     const ratio = this.renderer.getPixelRatio(), cam = this.camera, aspect = cam.aspect, old = this.scene.background, from = cam.position.clone(), target = this.controls.target.clone();
     this.renderer.setPixelRatio(1); this.renderer.setSize(w, h, false); cam.aspect = w / h; cam.updateProjectionMatrix();
     const f = this.fit(box ?? this.all); cam.position.copy(f.at).addScaledVector(from.clone().sub(target).normalize(), f.distance); cam.lookAt(f.at); cam.updateMatrixWorld();
@@ -230,10 +281,15 @@ export class Viewer {
     for (const x of [lo[0], hi[0]]) for (const y of [lo[1], hi[1]]) for (const z of [lo[2], hi[2]]) { const v = new Vector3(x, y, z).sub(at); distance = Math.max(distance, v.dot(back) + Math.max(Math.abs(v.dot(right)) / th, Math.abs(v.dot(up)) / tv)); }
     return { at, distance: distance * 1.06 };
   }
+  private goal: { at: Vector3; pos: Vector3 } | null = null;
   /** Move along with the build, keeping the angle and zoom the user chose. */
   follow(box: Box, fresh: boolean) {
-    const f = this.fit(box), dist = this.camera.position.distanceTo(this.controls.target), back = this.camera.position.clone().sub(this.controls.target).normalize(), zoom = fresh || !this.lastFit ? 1 : Math.max(0.2, Math.min(4, dist / this.lastFit));
-    this.camera.position.copy(f.at).addScaledVector(back, f.distance * zoom); this.controls.target.copy(f.at); this.controls.minDistance = f.distance * 0.1; this.controls.update(); this.lastFit = f.distance; this.draw();
+    // While still gliding, continue from where it was heading.
+    const pos = this.goal?.pos ?? this.camera.position.clone(), look = this.goal?.at ?? this.controls.target.clone();
+    const f = this.fit(box), dist = pos.distanceTo(look), back = pos.clone().sub(look).normalize(), zoom = fresh || !this.lastFit ? 1 : Math.max(0.2, Math.min(4, dist / this.lastFit));
+    const goal = this.goal = { at: f.at, pos: f.at.clone().addScaledVector(back, f.distance * zoom) }, p0 = this.camera.position.clone(), t0 = this.controls.target.clone();
+    this.controls.minDistance = f.distance * 0.1; this.lastFit = f.distance;
+    this.tween('camera', 420, (t) => { const e = easeOut(t); this.camera.position.lerpVectors(p0, goal.pos, e); this.controls.target.lerpVectors(t0, goal.at, e); if (t === 1) this.goal = null; this.draw(); });
   }
 }
 

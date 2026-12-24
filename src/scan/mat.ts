@@ -1,4 +1,5 @@
 import aruco from 'js-aruco2';
+import { lib } from '../lib.ts';
 
 /** Marker sheet, in millimetres from its middle: x to the right, z towards the bottom of the page. */
 export const MARK = 26;
@@ -46,7 +47,7 @@ export function printedAt(x: number, z: number): number {
 
 /** Printable sheet as PDF. */
 export async function sheetPdf(letter: boolean, color: string = '#ffffff'): Promise<Blob> {
-  const { jsPDF } = await import('jspdf');
+  const { jsPDF } = await lib(() => import('jspdf'));
   const d = new jsPDF({ unit: 'mm', format: letter ? 'letter' : 'a4' }), cx = d.internal.pageSize.getWidth() / 2, cz = d.internal.pageSize.getHeight() / 2;
   if (color !== '#ffffff') { const h = letter ? FILL.letter : FILL.a4; d.setFillColor(color); d.rect(cx - FILL.w, cz - h, FILL.w * 2, h * 2, 'F'); }
   MARKERS.forEach(([x, z], i) => {

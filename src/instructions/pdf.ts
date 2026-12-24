@@ -1,5 +1,6 @@
 import { COLORS } from '../catalog/colors.ts';
 import { PARTS } from '../catalog/parts.ts';
+import { lib } from '../lib.ts';
 import type { PackResult } from '../engine/types.ts';
 import { drawMap } from '../view/map.ts';
 import { stepBox, type Thumbs, type Viewer } from '../view/viewer.ts';
@@ -12,7 +13,7 @@ export async function makePdf(o: {
   name: string; result: PackResult; colors: Int16Array; steps: Step[]; stepOf: Int32Array; viewer: Viewer; thumbs: Thumbs;
   letter: boolean; progress: (f: number) => void; cancelled: () => boolean;
 }): Promise<Blob | null> {
-  const { jsPDF } = await import('jspdf');
+  const { jsPDF } = await lib(() => import('jspdf'));
   const { result: r, colors, steps, stepOf, viewer, thumbs } = o;
   const doc = new jsPDF({ unit: 'mm', format: o.letter ? 'letter' : 'a4', compress: true });
   const PW = doc.internal.pageSize.getWidth(), PH = doc.internal.pageSize.getHeight(), M = 12;

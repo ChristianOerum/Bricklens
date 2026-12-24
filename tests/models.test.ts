@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { Builder, SAMPLES } from '../src/import/samples.ts';
+import { SAMPLES } from '../src/import/samples.ts';
+import { Builder, SAMPLES as SIMPLE } from './shapes.ts';
 import { popcount } from '../src/engine/types.ts';
 import { build, problems, settings, signedVolume } from './helpers.ts';
 
@@ -27,7 +28,7 @@ describe('filling the grid', () => {
 });
 
 describe('building', () => {
-  for (const s of SAMPLES) it(`${s.name} is sound, gap-free and in one piece`, async () => {
+  for (const s of [...SIMPLE, ...SAMPLES]) it(`${s.id} is sound, gap-free and in one piece`, async () => {
     expect(signedVolume(s.make())).toBeGreaterThan(0);
     const t = performance.now();
     const { result } = await build(s.make(), s.size);

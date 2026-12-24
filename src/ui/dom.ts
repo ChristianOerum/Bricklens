@@ -1,3 +1,5 @@
+import { calm } from './motion.ts';
+
 type Child = Node | string | number | null | undefined | false;
 type Props = Record<string, unknown> & { class?: string };
 
@@ -21,6 +23,7 @@ const ICONS: Record<string, string> = {
   camera: 'M4 8h3l2-3h6l2 3h3a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1zM12 17a4 4 0 1 0 0-8 4 4 0 0 0 0 8z',
   left: 'M15 5l-7 7 7 7', right: 'M9 5l7 7-7 7', close: 'M6 6l12 12M18 6L6 18', check: 'M5 13l4 4L19 7',
   down: 'M12 4v11m0 0l-5-5m5 5l5-5M5 20h14', warn: 'M12 4l9 16H3zM12 10v4m0 3v.01', home: 'M4 11l8-7 8 7v9h-5v-6H9v6H4z',
+  cube: 'M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9', brick: 'M3 10h18v9H3zM6 10V7h4v3M14 10V7h4v3', layers: 'M12 4l9 4.5-9 4.5-9-4.5zM3 12.5l9 4.5 9-4.5M3 16.5l9 4.5 9-4.5', lock: 'M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3',
   turn: 'M20 12a8 8 0 1 1-2.5-5.8M20 3v5h-5', eye: 'M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z',
 };
 export function icon(name: keyof typeof ICONS | string) {
@@ -30,10 +33,20 @@ export function icon(name: keyof typeof ICONS | string) {
   return s;
 }
 
+/** Colours the part of a slider left of its handle. */
+export const fillRange = (i: HTMLInputElement) => { const a = +i.min, b = +i.max; i.style.setProperty('--f', `${b > a ? ((+i.value - a) / (b - a)) * 100 : 0}%`); };
+
+const lastAt = new Map<string, number>();
+/** Tells a row of n equal buttons which one is active, so the marker behind it can slide there. -1: none. */
+export function slideTo(box: HTMLElement, key: string, at: number, n: number) {
+  const from = lastAt.get(key) ?? at; box.classList.toggle('none', at < 0);
+  box.style.setProperty('--n', String(n)); box.style.setProperty('--from', String(from < 0 ? at : from)); box.style.setProperty('--at', String(Math.max(0, at))); lastAt.set(key, at);
+}
+
 export function slider(o: { label: string; min: number; max: number; step?: number; value: number; show: (v: number) => string; input?: (v: number) => void; change?: (v: number) => void }) {
   const out = h('output', {}, o.show(o.value));
   const i = h('input', { type: 'range', min: String(o.min), max: String(o.max), step: String(o.step ?? 1), value: String(o.value), 'aria-label': o.label });
-  i.addEventListener('input', () => { out.textContent = o.show(+i.value); o.input?.(+i.value); });
+  fillRange(i); i.addEventListener('input', () => { fillRange(i); out.textContent = o.show(+i.value); o.input?.(+i.value); });
   i.addEventListener('change', () => o.change?.(+i.value));
   return h('label', { class: 'slider' }, h('span', {}, o.label), out, i);
 }
@@ -43,7 +56,11 @@ export function toggle(label: string, on: boolean, change: (v: boolean) => void,
 }
 export function dialog(title: string, body: Node[], wide = false): { el: HTMLDialogElement; close: () => void } {
   const el = h('dialog', { class: wide ? 'wide' : '' });
-  const close = () => { el.close(); el.remove(); };
+  let closing = false;
+  const close = () => {
+    if (closing) return; closing = true; el.classList.add('bye');
+    setTimeout(() => { el.close(); el.remove(); }, calm() ? 0 : 150);
+  };
   el.append(h('header', {}, h('h2', {}, title), h('button', { class: 'icon-btn', 'aria-label': 'Close', onclick: close }, icon('close'))), h('div', { class: 'dialog-body' }, ...body));
   el.addEventListener('cancel', () => setTimeout(() => el.remove()));
   el.addEventListener('click', (e) => { if (e.target === el) close(); });
@@ -54,6 +71,6 @@ let toastTimer = 0;
 export function toast(msg: string, bad = false) {
   let t = document.querySelector<HTMLElement>('.toast');
   if (!t) { t = h('div', { class: 'toast', role: 'status' }); document.body.append(t); }
-  t.textContent = msg; t.classList.toggle('bad', bad); t.classList.add('on');
+  t.replaceChildren(icon(bad ? 'warn' : 'check'), h('span', {}, msg)); t.classList.toggle('bad', bad); t.classList.remove('on'); void t.offsetWidth; t.classList.add('on');
   clearTimeout(toastTimer); toastTimer = window.setTimeout(() => t!.classList.remove('on'), bad ? 7000 : 3500);
 }
