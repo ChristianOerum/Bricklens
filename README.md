@@ -1,0 +1,37 @@
+# Studwork
+
+A web app that turns 3D models or photos of an object into a brick build, with matching colours, a parts list and
+layer-by-layer instructions. Everything runs in the browser. Models and photos are never uploaded.
+
+## Run it
+
+Needs Node 24 or newer.
+
+    npm install
+    npm run dev       # development, shows the address to open
+    npm test          # all checks, about a minute
+    npm run build     # finished site in dist/
+
+## Where things are
+
+| Folder | What it does |
+|---|---|
+| `src/catalog` | Bricks and colours, with BrickLink and LDraw numbers. Add a brick by adding a row in `parts.ts` |
+| `src/import` | Opens GLB, glTF, OBJ, STL, PLY and 3MF files, rotates and crops |
+| `src/engine` | Model to grid, colour matching, choosing bricks, checking that it holds together |
+| `src/scan` | Marker sheet, camera, outlines and 3D shape from photos |
+| `src/instructions`, `src/export` | Steps, PDF, BrickLink list, CSV, LDraw and project file |
+| `src/view`, `src/ui` | 3D view and screens |
+| `scripts/availability.ts` | Turns parts data into the list of part and colour combinations that were really made |
+
+## Limits
+
+- The photo scan works from outlines. It cannot see hollows, and fills in part of the space under overhangs.
+- Until `public/availability.json` exists, the app cannot tell whether a part was ever made in the chosen colour.
+
+## Built with
+
+three.js, js-aruco2, fflate and jsPDF (MIT), the Rubik font (SIL Open Font License 1.1), and Google's Draco decoder in
+`public/draco` (Apache License 2.0, https://github.com/google/draco).
+
+LEGO® is a trademark of the LEGO Group of companies, which does not sponsor, authorize or endorse this project.
