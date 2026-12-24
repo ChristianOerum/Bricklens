@@ -61,7 +61,7 @@ export class App {
         h('h1', {}, 'Turn any object into a brick build'),
         h('p', { class: 'lead' }, 'Open a 3D model or scan something with your camera. You get a brick version in matching colours, a parts list and layer-by-layer instructions.'),
         h('div', { class: 'ways' }, way('main', 'open', 'Open a 3D model', 'GLB, OBJ, STL, PLY, 3MF or a saved project', () => pick.click()),
-          way('', 'camera', 'Scan with photos', 'Print a marker sheet and take 15 to 30 pictures', () => this.scan())),
+          way('', 'camera', 'Scan with photos', 'With or without a printed marker sheet', () => this.scan())),
         resume), show),
       h('section', { class: 'samples' }, h('h2', {}, 'Or try an example'),
         h('div', { class: 'sample-row' }, ...SAMPLES.map((s) => h('button', { class: 'sample', onclick: (e: Event) => this.example(s, e.currentTarget as HTMLElement) }, h('img', { src: `./samples/${s.id}.webp`, alt: '', width: 440, height: 360 }), h('span', {}, s.name, icon('right')))))),
@@ -92,7 +92,7 @@ export class App {
   }
   private async scan() {
     let ScanScreen; try { ({ ScanScreen } = await lib(() => import('../scan/screen.ts'))); } catch (e) { report(e); return; }
-    this.leave(); this.tint('#f1f4f3'); new ScanScreen(this.root, () => this.home(), (mesh) => this.use(mesh, 'Scan', false, 32));
+    this.leave(); this.tint('#f1f4f3'); new ScanScreen(this.root, () => this.home(), (mesh) => this.use(mesh, 'Scan', false, 32), (files) => this.openFiles(files));
   }
 
   private example(s: (typeof SAMPLES)[number], tile: HTMLElement) {

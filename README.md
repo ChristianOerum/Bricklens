@@ -19,13 +19,14 @@ Needs Node 24 or newer.
 | `src/catalog` | Bricks and colours, with BrickLink and LDraw numbers. Add a brick by adding a row in `parts.ts` |
 | `src/import` | Opens GLB, glTF, OBJ, STL, PLY and 3MF files, rotates and crops |
 | `src/engine` | Model to grid, colour matching, choosing bricks, checking that it holds together |
-| `src/scan` | Marker sheet, camera, outlines and 3D shape from photos |
+| `src/scan` | Marker sheet or photo matching, camera, outlines and 3D shape from photos |
 | `src/instructions`, `src/export` | Steps, PDF, BrickLink list, CSV, LDraw and project file |
 | `src/view`, `src/ui` | 3D view and screens |
 | `scripts/availability.ts` | Turns parts data into the list of part and colour combinations that were really made |
 
 ## Limits
 
+- Scanning without the marker sheet needs a flat surface with a busy pattern under the object, and 25 to 40 photos.
 - The photo scan works from outlines. It cannot see hollows, and fills in part of the space under overhangs.
 - Until `public/availability.json` exists, the app cannot tell whether a part was ever made in the chosen colour.
 

@@ -1,5 +1,5 @@
 import type { SoupMesh } from '../engine/types.ts';
-import { ROOM } from './mat.ts';
+import { ROOM, type Room } from './mat.ts';
 import { centre, project, type Camera } from './solve.ts';
 import type { Pixels } from './detect.ts';
 
@@ -30,10 +30,10 @@ function carve(views: View[], lo: number[], hi: number[], s: number, progress: (
 }
 
 /** Rough shape most photos agree on: spots (as x, y, z, step) plus which photos leave each one out. */
-function rough(views: View[], s: number, allow: number): { p: number[][]; bad: number[][] } {
-  const nx = Math.ceil((2 * ROOM.halfW) / s), ny = Math.ceil(ROOM.height / s), nz = Math.ceil((2 * ROOM.halfD) / s), p: number[][] = [], miss: number[][] = [];
+function rough(views: View[], s: number, allow: number, room: Room): { p: number[][]; bad: number[][] } {
+  const nx = Math.ceil((2 * room.halfW) / s), ny = Math.ceil(room.height / s), nz = Math.ceil((2 * room.halfD) / s), p: number[][] = [], miss: number[][] = [];
   for (let j = 0; j < ny; j++) for (let k = 0; k < nz; k++) for (let i = 0; i < nx; i++) {
-    const at = [-ROOM.halfW + (i + 0.5) * s, (j + 0.5) * s, -ROOM.halfD + (k + 0.5) * s], bad: number[] = []; let seen = 0;
+    const at = [-room.halfW + (i + 0.5) * s, (j + 0.5) * s, -room.halfD + (k + 0.5) * s], bad: number[] = []; let seen = 0;
     for (let q = 0; q < views.length && bad.length <= allow; q++) { const v = views[q], [u, w, z] = project(v.cam, at[0], at[1], at[2]), x = Math.floor(u), y = Math.floor(w); if (z < 1 || x < 0 || y < 0 || x >= v.w || y >= v.h) continue; seen++; if (!v.mask[x + y * v.w]) bad.push(q); }
     if (bad.length <= allow && seen >= Math.max(3, views.length * 0.3)) { p.push(at); miss.push(bad); }
   }
@@ -49,9 +49,9 @@ export function suspects(views: View[], hints = expected(views)): Uint8Array {
   return Uint8Array.from(share, (m) => (views.length >= 6 && m > usual * 2 + 0.06 ? 1 : 0));
 }
 /** For each photo, where the other photos say the object should be. */
-export function expected(views: View[]): Uint8Array[] {
-  const s = 3, n = views.length; if (n < 6) return views.map((v) => new Uint8Array(v.w * v.h));
-  const { p, bad } = rough(views, s, Math.max(1, Math.round(n * 0.15)));
+export function expected(views: View[], room = ROOM): Uint8Array[] {
+  const s = Math.max(3, room.halfW / 40), n = views.length; if (n < 6) return views.map((v) => new Uint8Array(v.w * v.h));
+  const { p, bad } = rough(views, s, Math.max(1, Math.round(n * 0.15)), room);
   return views.map((v, q) => {
     const m = new Uint8Array(v.w * v.h);
     p.forEach((at, i) => {
@@ -64,8 +64,8 @@ export function expected(views: View[]): Uint8Array[] {
   });
 }
 
-export function buildShape(views: View[], detail = 120, progress: (f: number, label: string) => void = () => {}, doubt = suspects(views)): SoupMesh {
-  const lo = [-ROOM.halfW, 0, -ROOM.halfD], hi = [ROOM.halfW, ROOM.height, ROOM.halfD], c = 3.2;
+export function buildShape(views: View[], detail = 120, progress: (f: number, label: string) => void = () => {}, doubt = suspects(views), room = ROOM): SoupMesh {
+  const lo = [-room.halfW, 0, -room.halfD], hi = [room.halfW, room.height, room.halfD], c = Math.max(3.2, room.halfW / 40);
   const block = carve(views, lo, hi, c, (f) => progress(f * 0.15, 'Finding the object'), doubt);
   const a = [1e9, 1e9, 1e9], b = [-1, -1, -1];
   for (let j = 0, q = 0; j < block.ny; j++) for (let k = 0; k < block.nz; k++) for (let i = 0; i < block.nx; i++, q++) if (block.full[q]) [i, j, k].forEach((v, x) => { a[x] = Math.min(a[x], v); b[x] = Math.max(b[x], v); });

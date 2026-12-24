@@ -5,7 +5,8 @@ import { lib } from '../lib.ts';
 export const MARK = 26;
 export const SHEET = { halfW: 95, halfD: 129.5 };
 /** Room for the object: half sizes of the free middle, and the tallest object. */
-export const ROOM = { halfW: 64, halfD: 98, height: 260 };
+export interface Room { halfW: number; halfD: number; height: number }
+export const ROOM: Room = { halfW: 64, halfD: 98, height: 260 };
 
 const xs = [-82, -41, 0, 41, 82], zs = Array.from({ length: 7 }, (_, i) => -116.5 + (i * 233) / 6);
 /** Centres of the 20 markers; the list index is the marker number. */

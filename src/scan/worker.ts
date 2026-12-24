@@ -6,6 +6,7 @@ export type ScanJob = { n: number } & (
   | { type: 'add'; id: number; photo: Pixels; group: string }
   | { type: 'look'; photo: Pixels }
   | { type: 'remove'; id: number }
+  | { type: 'free'; on: boolean }
   | { type: 'solve' }
   | { type: 'level'; level: number }
   | { type: 'brush'; id: number; strokes: Stroke[] }
@@ -19,6 +20,7 @@ self.onmessage = (e: MessageEvent<ScanJob>) => {
     if (j.type === 'add') data = set.add(j.id, j.photo, j.group);
     else if (j.type === 'look') { const { marks: _, ...s } = inspect(j.photo); data = s; }
     else if (j.type === 'remove') set.remove(j.id);
+    else if (j.type === 'free') { set.free = j.on; set.items = []; }
     else if (j.type === 'solve') { const r = set.solve(progress); data = { ...r, traced: set.traced() }; }
     else if (j.type === 'level') { set.trace(j.level); data = { traced: set.traced() }; }
     else if (j.type === 'brush') { set.brush(j.id, j.strokes); data = { traced: set.traced().filter((t) => t.id === j.id) }; }

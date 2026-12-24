@@ -18,7 +18,7 @@ export function ray(c: Camera, u: number, v: number): number[] {
 }
 
 /** Solve A x = b for a symmetric positive matrix. */
-function cholesky(A: Float64Array, b: Float64Array, n: number): Float64Array | null {
+export function cholesky(A: Float64Array, b: Float64Array, n: number): Float64Array | null {
   for (let j = 0; j < n; j++) {
     let d = A[j * n + j]; for (let k = 0; k < j; k++) d -= A[j * n + k] ** 2;
     if (d <= 0) return null; const s = Math.sqrt(d); A[j * n + j] = s;
@@ -39,8 +39,8 @@ function homography(src: [number, number][], dst: [number, number][]): number[] 
   const h = cholesky(A, b, 8); return h ? [...h, 1] : null;
 }
 
-const mul = (a: number[], b: number[]) => a.map((_, i) => { const r = (i / 3) | 0, c = i % 3; return a[r * 3] * b[c] + a[r * 3 + 1] * b[c + 3] + a[r * 3 + 2] * b[c + 6]; });
-function spin(w: number[]): number[] {
+export const mul = (a: number[], b: number[]) => a.map((_, i) => { const r = (i / 3) | 0, c = i % 3; return a[r * 3] * b[c] + a[r * 3 + 1] * b[c + 3] + a[r * 3 + 2] * b[c + 6]; });
+export function spin(w: number[]): number[] {
   const a = Math.hypot(...w); if (a < 1e-12) return [1, -w[2], w[1], w[2], 1, -w[0], -w[1], w[0], 1];
   const [x, y, z] = w.map((v) => v / a), s = Math.sin(a), c = Math.cos(a), k = 1 - c;
   return [c + x * x * k, x * y * k - z * s, x * z * k + y * s, y * x * k + z * s, c + y * y * k, y * z * k - x * s, z * x * k - y * s, z * y * k + x * s, c + z * z * k];

@@ -1,9 +1,9 @@
 import type { Pixels } from './detect.ts';
-import { ROOM, SHEET, printedAt } from './mat.ts';
+import { ROOM, SHEET, printedAt, type Room } from './mat.ts';
 import { centre, project, ray, type Camera } from './solve.ts';
 
 /** Score where the paper edge makes it impossible to tell; other photos decide. */
-const UNSURE = 80;
+export const UNSURE = 80;
 /**
  * How much each pixel looks like the object, 0 to 255. On the sheet we know what
  * should be there (white paper or a black marker), elsewhere the backdrop is learned
@@ -77,9 +77,9 @@ const unbin = (k: number) => [((k >> 10) << 3) + 4, (((k >> 5) & 31) << 3) + 4, 
 const bin = (d: Uint8ClampedArray, q: number) => ((d[q] >> 3) << 10) | ((d[q + 1] >> 3) << 5) | (d[q + 2] >> 3);
 
 /** Pixels where an object standing in the free middle could appear. */
-function reachable(cam: Camera, w: number, h: number): Uint8Array {
+export function reachable(cam: Camera, w: number, h: number, room: Room = ROOM): Uint8Array {
   const m = new Uint8Array(w * h), pts: [number, number][] = [];
-  for (const x of [-1, 1]) for (const z of [-1, 1]) for (const y of [0, ROOM.height]) { const [u, v, d] = project(cam, x * ROOM.halfW, y, z * ROOM.halfD); if (d > 10) pts.push([u, v]); }
+  for (const x of [-1, 1]) for (const z of [-1, 1]) for (const y of [0, room.height]) { const [u, v, d] = project(cam, x * room.halfW, y, z * room.halfD); if (d > 10) pts.push([u, v]); }
   if (pts.length < 8) return m.fill(1);
   pts.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
   const side = (o: number[], a: number[], b: number[]) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
