@@ -1,5 +1,6 @@
 /** One saved project in this browser, so closing the page loses nothing. */
 const open = () => new Promise<IDBDatabase>((ok, no) => {
+  // Still the app's first name, so builds saved before it was renamed are kept.
   const r = indexedDB.open('studwork', 1);
   r.onupgradeneeded = () => r.result.createObjectStore('files'); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error);
 });

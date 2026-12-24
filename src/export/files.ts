@@ -25,7 +25,7 @@ export function ldrawLine(p: PlacedPart): string {
 }
 export function ldraw(r: PackResult, steps: Step[], name: string): string {
   const safe = name.replace(/[\r\n]/g, ' ');
-  return [`0 ${safe}`, `0 Name: ${safe}.ldr`, '0 Author: Studwork', ...steps.flatMap((s) => [...s.parts.map((i) => ldrawLine(r.parts[i])), '0 STEP']), ''].join('\r\n');
+  return [`0 ${safe}`, `0 Name: ${safe}.ldr`, '0 Author: Bricklens', ...steps.flatMap((s) => [...s.parts.map((i) => ldrawLine(r.parts[i])), '0 STEP']), ''].join('\r\n');
 }
 
 // ------------------------------------------------------------ project file
@@ -42,6 +42,7 @@ export function saveProject(p: Project): Uint8Array {
   const { result: r, grid: g, settings: s } = p;
   // Ids instead of indexes, so files survive catalogue changes.
   const meta = {
+    // The app's first name marks project files, so older and newer files both open.
     app: 'studwork', v: 1, name: p.name, perStep: p.perStep, stepDone: p.stepDone,
     settings: { ...s, parts: s.parts.map((i) => PARTS[i].id), colors: s.colors.map((i) => COLORS[i].bl) },
     grid: [g.W, g.D, g.H],

@@ -1,4 +1,4 @@
-# Studwork
+# Bricklens
 
 A web app that turns 3D models or photos of an object into a brick build, with matching colours, a parts list and
 layer-by-layer instructions. Everything runs in the browser. Models and photos are never uploaded.

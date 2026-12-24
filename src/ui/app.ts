@@ -52,7 +52,7 @@ export class App {
     const resume = h('div', { class: 'resume' });
     const page = h('main', { class: 'start' },
       h('div', { class: 'hero' },
-        h('p', { class: 'brand' }, 'Studwork'),
+        h('p', { class: 'brand' }, 'Bricklens'),
         h('h1', {}, 'Turn any object into a brick build'),
         h('p', { class: 'lead' }, 'Open a 3D model or scan something with your camera. You get a brick version in matching colours, a parts list and layer-by-layer instructions.')),
       h('div', { class: 'ways' }, drop,

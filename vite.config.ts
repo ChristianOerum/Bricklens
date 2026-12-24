@@ -21,7 +21,7 @@ export default defineConfig({
     includeAssets: ['icon.svg', 'icon-192.png', 'samples/*.webp', 'draco/*'],
     workbox: { globPatterns: ['**/*.{js,css,html,woff2,webp,svg,png,wasm,json}'], maximumFileSizeToCacheInBytes: 4e6 },
     manifest: {
-      name: 'Studwork', short_name: 'Studwork', description: 'Turn 3D models and photos into brick builds with instructions.',
+      name: 'Bricklens', short_name: 'Bricklens', description: 'Turn 3D models and photos into brick builds with instructions.',
       theme_color: '#14263B', background_color: '#DBE8F1', display: 'standalone', start_url: './', scope: './',
       icons: [{ src: 'icon-192.png', sizes: '192x192', type: 'image/png' }, { src: 'icon-512.png', sizes: '512x512', type: 'image/png' }, { src: 'icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' }],
     },
