@@ -1,7 +1,7 @@
 import type { SoupMesh } from '../src/engine/types.ts';
 import { centre, type Camera } from '../src/scan/solve.ts';
 
-/** Without the sheet a scan has its own size and direction: bring it back over the original by its camera positions. */
+/** A scan has its own size and direction: bring it back over the original by its camera positions. */
 export function backTo(m: SoupMesh, found: Camera[], truth: Camera[]): { mesh: SoupMesh; off: number } {
   const A = found.map(centre), B = truth.map(centre), n = A.length, mid = (l: number[][]) => [0, 1, 2].map((a) => l.reduce((s, v) => s + v[a], 0) / n), ma = mid(A), mb = mid(B);
   // Best rotation as a quaternion: the strongest direction of Horn's matrix.

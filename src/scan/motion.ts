@@ -1,8 +1,8 @@
 import { match, type Features } from './features.ts';
 import { centre, cholesky, mul, project, spin, type Camera } from './solve.ts';
 
-/** One photo for the solver. `focal` is the focal length in pixels when the camera wrote it down, else 0. */
-export interface Frame { w: number; h: number; group: string; focal: number; feats: Features }
+/** One frame for the solver. Frames of the same `group` share a lens. */
+export interface Frame { w: number; h: number; group: string; feats: Features }
 export interface Spot { p: number[]; seen: [number, number][] }
 export interface Motion { cams: (Camera | null)[]; spots: Spot[]; error: number }
 type V3 = number[];
@@ -258,19 +258,18 @@ class World {
   }
 }
 
-/** Recover where every photo was taken from what the photos have in common. */
-/** `film`: the photos are frames of one recording, so each one overlaps with the next. */
-export function solveMotion(frames: Frame[], progress: (f: number) => void = () => {}, film = false): Motion {
+/** Recover where every frame of a recording was taken from what the frames have in common. Each one overlaps with the next. */
+export function solveMotion(frames: Frame[], progress: (step: 'compare' | 'place', f: number, note?: string) => void = () => {}): Motion {
   const N = frames.length, names = [...new Set(frames.map((f) => f.group))], group = frames.map((f) => names.indexOf(f.group)), rnd = dice(3);
   // Compare all pairs quickly, then the promising ones in full.
-  const near: { i: number; j: number; c: number }[] = []; for (let i = 0; i < N; i++) for (let j = i + 1; j < N; j++) near.push({ i, j, c: match(frames[i].feats, frames[j].feats, 450, 0.85).length / 2 });
-  progress(0.1); const want = new Set<string>(); for (let i = 0; i < N; i++) near.filter((p) => p.i === i || p.j === i).sort((a, b) => b.c - a.c).slice(0, film ? 7 : 10).forEach((p) => want.add(`${p.i},${p.j}`));
-  if (film) for (let i = 0; i < N; i++) for (let j = i + 1; j < Math.min(N, i + 5); j++) want.add(`${i},${j}`);
-  const pairs = near.filter((p) => want.has(`${p.i},${p.j}`)).map((p) => ({ ...p, m: match(frames[p.i].feats, frames[p.j].feats) }));
-  progress(0.35);
-  const tryWith = (guess: number, notes = true): Motion => {
-    const f0 = names.map((_, g) => { const s = frames[group.indexOf(g)]; return (notes && s.focal) || guess * Math.max(s.w, s.h); }), dir = (i: number, f: number): V3 => { const s = frames[i], q = f0[group[i]]; return [(s.feats.x[f] - s.w / 2) / q, (s.feats.y[f] - s.h / 2) / q, 1]; };
-    const links = pairs.flatMap((p) => {
+  const near: { i: number; j: number; c: number }[] = []; for (let i = 0; i < N; i++) { progress('compare', 0.6 * (1 - ((N - i) * (N - i - 1)) / (N * (N - 1))), `picture ${i + 1} of ${N}`); for (let j = i + 1; j < N; j++) near.push({ i, j, c: match(frames[i].feats, frames[j].feats, 450, 0.85).length / 2 }); }
+  const want = new Set<string>(); for (let i = 0; i < N; i++) near.filter((p) => p.i === i || p.j === i).sort((a, b) => b.c - a.c).slice(0, 7).forEach((p) => want.add(`${p.i},${p.j}`));
+  for (let i = 0; i < N; i++) for (let j = i + 1; j < Math.min(N, i + 5); j++) want.add(`${i},${j}`);
+  const pairs = near.filter((p) => want.has(`${p.i},${p.j}`)).map((p, q) => { if (q % 6 === 0) progress('compare', 0.6 + (0.4 * q) / want.size, 'a closer look at the best matches'); return { ...p, m: match(frames[p.i].feats, frames[p.j].feats) }; });
+  const tryWith = (guess: number): Motion => {
+    const f0 = names.map((_, g) => { const s = frames[group.indexOf(g)]; return guess * Math.max(s.w, s.h); }), dir = (i: number, f: number): V3 => { const s = frames[i], q = f0[group[i]]; return [(s.feats.x[f] - s.w / 2) / q, (s.feats.y[f] - s.h / 2) / q, 1]; };
+    const links = pairs.flatMap((p, q) => {
+      if (q % 10 === 0) progress('place', (0.15 * q) / pairs.length, 'lining up neighbouring pictures');
       const a: V3[] = [], b: V3[] = []; for (let q = 0; q < p.m.length; q += 2) { a.push(dir(p.i, p.m[q])); b.push(dir(p.j, p.m[q + 1])); }
       const r = relative(a, b, 2.5 / Math.min(f0[group[p.i]], f0[group[p.j]]), rnd); return r && r.ok.length >= 18 && r.ok.length > a.length * 0.25 ? [{ i: p.i, j: p.j, ...r, a, b, m: p.m }] : [];
     });
@@ -289,19 +288,19 @@ export function solveMotion(frames: Frame[], progress: (f: number) => void = () 
         const count = new Map<number, number>(open.map((i) => [i, 0])); w.tracks.forEach((t, k) => { if (w.pts[k]) for (const [c] of t) if (count.has(c)) count.set(c, count.get(c)! + 1); });
         const i = open.sort((a, b) => count.get(b)! / (1 + 3 * (failed.get(b) ?? 0)) - count.get(a)! / (1 + 3 * (failed.get(a) ?? 0)))[0];
         if (!w.place(i, 8)) { failed.set(i, (failed.get(i) ?? 0) + 1); continue; }
-        const have = w.cams.filter(Boolean).length; w.fill(4); if (have < 7 || have % 3 === 0) { w.adjust(4); w.clean(5); } progress(0.4 + (0.45 * have) / N);
+        const have = w.cams.filter(Boolean).length; w.fill(4); if (have < 7 || have % 3 === 0) { w.adjust(4); w.clean(5); } progress('place', 0.15 + (0.35 * have) / N, `${have} of ${N} placed`);
       }
       w.adjust(8); w.clean(4); for (let i = 0; i < N; i++) if (!w.cams[i] && w.cams.filter(Boolean).length > N * 0.4) w.rescue(i, 8);
-      if (film) w.smooth();
-      let error = 0; for (const [s, reach] of [[3.5, 14], [2.5, 6], [2, 4]]) { w.gather(reach); w.fill(s); error = w.adjust(8, 1); w.clean(s); } error = w.adjust(10, 1); if (film) { const out = w.odd(); for (const i of out) w.cams[i] = null; if (out.length) error = w.adjust(6, 1); }
+      w.smooth();
+      let error = 0; for (const [s, reach] of [[3.5, 14], [2.5, 6], [2, 4]]) { progress('place', reach === 14 ? 0.5 : reach === 6 ? 0.68 : 0.84, 'fine-tuning'); w.gather(reach); w.fill(s); error = w.adjust(8, 1); w.clean(s); } error = w.adjust(10, 1); const out = w.odd(); for (const i of out) w.cams[i] = null; if (out.length) error = w.adjust(6, 1);
       const spots = w.tracks.flatMap((t, k) => (w.pts[k] ? [{ p: w.pts[k]!, seen: t.filter(([c]) => w.cams[c]) }] : []));
       // A photo that hangs on to the rest by a thread is more likely wrong than right.
       const cams = w.cams.map((c, i) => (c && spots.reduce((n, s) => n + (s.seen.some(([q]) => q === i) ? 1 : 0), 0) >= 15 ? c : null)), m = { cams, spots, error };
-      if (worth(m) > worth(best)) best = m; if ((film ? cams.filter(Boolean).length >= N * 0.93 : cams.every(Boolean)) && error < 1.2) break;
+      if (worth(m) > worth(best)) best = m; if (cams.filter(Boolean).length >= N * 0.93 && error < 1.2) break;
     }
     return best;
   };
   let best = tryWith(0.76); const share = (m: Motion) => m.cams.filter(Boolean).length / N;
-  for (const g of frames.some((f) => f.focal) ? [0.76, 1] : [1, 0.6]) { if (share(best) >= 0.85 && best.error < 1.3) break; const m = tryWith(g, false); if (share(m) > share(best) + 0.01 || (share(m) >= share(best) && m.error < best.error)) best = m; }
-  progress(1); return best;
+  for (const g of [1, 0.6]) { if (share(best) >= 0.85 && best.error < 1.3) break; const m = tryWith(g); if (share(m) > share(best) + 0.01 || (share(m) >= share(best) && m.error < best.error)) best = m; }
+  progress('place', 1); return best;
 }

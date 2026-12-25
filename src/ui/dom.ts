@@ -19,10 +19,8 @@ export function h<K extends keyof HTMLElementTagNameMap>(tag: K, props: Props = 
 }
 
 const ICONS: Record<string, string> = {
-  mark: 'M5 3h14v18H5zM8.5 6.5H11V9H8.5zM13 6.5h2.5V9H13zM8.5 15H11v2.5H8.5zM13 15h2.5v2.5H13z',
   film: 'M3 6h12v12H3zM15 10.5l6-3.5v10l-6-3.5', light: 'M13 3L5 14h6l-1 7 8-11h-6z',
   open: 'M3 7v11a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-8L9 5H5a2 2 0 0 0-2 2z',
-  camera: 'M4 8h3l2-3h6l2 3h3a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1zM12 17a4 4 0 1 0 0-8 4 4 0 0 0 0 8z',
   left: 'M15 5l-7 7 7 7', right: 'M9 5l7 7-7 7', close: 'M6 6l12 12M18 6L6 18', check: 'M5 13l4 4L19 7',
   down: 'M12 4v11m0 0l-5-5m5 5l5-5M5 20h14', warn: 'M12 4l9 16H3zM12 10v4m0 3v.01', home: 'M4 11l8-7 8 7v9h-5v-6H9v6H4z',
   cube: 'M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9', brick: 'M3 10h18v9H3zM6 10V7h4v3M14 10V7h4v3', layers: 'M12 4l9 4.5-9 4.5-9-4.5zM3 12.5l9 4.5 9-4.5M3 16.5l9 4.5 9-4.5', lock: 'M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3',

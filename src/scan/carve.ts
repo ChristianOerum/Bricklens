@@ -1,7 +1,7 @@
 import type { SoupMesh } from '../engine/types.ts';
-import { ROOM, type Room } from './mat.ts';
+import { ROOM, type Room } from './room.ts';
 import { centre, project, type Camera } from './solve.ts';
-import type { Pixels } from './detect.ts';
+import type { Pixels } from './pixels.ts';
 
 export interface View { cam: Camera; w: number; h: number; mask: Uint8Array; photo: Pixels }
 interface Volume { nx: number; ny: number; nz: number; s: number; o: number[]; full: Uint8Array }
@@ -64,19 +64,38 @@ export function expected(views: View[], room = ROOM): Uint8Array[] {
   });
 }
 
-export function buildShape(views: View[], detail = 120, progress: (f: number, label: string) => void = () => {}, doubt = suspects(views), room = ROOM): SoupMesh {
+export function buildShape(views: View[], detail = 120, progress: (step: 'carve' | 'colour', f: number) => void = () => {}, doubt = suspects(views), room = ROOM): SoupMesh {
   const lo = [-room.halfW, 0, -room.halfD], hi = [room.halfW, room.height, room.halfD], c = Math.max(3.2, room.halfW / 40);
-  const block = carve(views, lo, hi, c, (f) => progress(f * 0.15, 'Finding the object'), doubt);
+  const block = carve(views, lo, hi, c, (f) => progress('carve', f * 0.2), doubt);
   const a = [1e9, 1e9, 1e9], b = [-1, -1, -1];
   for (let j = 0, q = 0; j < block.ny; j++) for (let k = 0; k < block.nz; k++) for (let i = 0; i < block.nx; i++, q++) if (block.full[q]) [i, j, k].forEach((v, x) => { a[x] = Math.min(a[x], v); b[x] = Math.max(b[x], v); });
-  if (b[0] < 0) throw new Error('No shape was left after combining the photos. Check the outlines: each should cover the whole object.');
+  if (b[0] < 0) throw new Error('No shape was left after combining the pictures. Check the outlines: each should cover the whole object.');
   const L = a.map((v, x) => Math.max(lo[x], lo[x] + (v - 1.5) * c)), H = b.map((v, x) => Math.min(hi[x], lo[x] + (v + 2.5) * c)), s = Math.max(0.35, Math.max(...H.map((v, x) => v - L[x])) / detail);
-  const v = carve(views, L, H, s, (f) => progress(0.15 + f * 0.5, 'Carving the shape'), doubt);
-  largest(v);
-  progress(0.68, 'Adding colour');
-  return skin(v, views, (f) => progress(0.68 + f * 0.32, 'Adding colour'));
+  const v = carve(views, L, H, s, (f) => progress('carve', 0.2 + f * 0.8), doubt);
+  round(v, views); largest(v);
+  return skin(v, views, (f) => progress('colour', f));
 }
 
+/** How far around the object the pictures reach, in degrees, and the middle of the part that is missing. */
+export function reach(cams: Camera[]): { around: number; gap: number } {
+  const a = cams.map((c) => { const [x, , z] = centre(c); return (Math.atan2(x, z) * 180) / Math.PI; }).sort((p, q) => p - q); let most = 0, gap = 0; a.forEach((v, i) => { const d = i + 1 < a.length ? a[i + 1] - v : a[0] + 360 - v; if (d > most) { most = d; gap = v + d / 2; } }); return { around: 360 - most, gap };
+}
+/**
+ * With less than half a round nothing shows how deep the object is, and outlines alone leave a long wedge.
+ * Every layer is rounded off there: its unseen front and back bulge as much as the edges that were seen next to them.
+ */
+function round(v: Volume, views: View[]) {
+  const { around, gap } = reach(views.map((w) => w.cam)), open = 180 - around; if (open < 20) return; const { nx, ny, nz, full } = v, STEPS = Math.ceil(open / 6);
+  // Edges are seen from the side, so what is missing faces towards and away from the middle of the walk.
+  const way = (deg: number) => [Math.sin((deg * Math.PI) / 180), Math.cos((deg * Math.PI) / 180)], normals = [gap, gap + 180].map((m) => Array.from({ length: STEPS + 1 }, (_, i) => way(m - open / 2 + (open * i) / STEPS))), back = way(gap), left = way(gap + 90), lean = Math.cos((open * Math.PI) / 360);
+  for (let j = 0; j < ny; j++) {
+    const cells: number[] = []; for (let q = j * nx * nz; q < (j + 1) * nx * nz; q++) if (full[q]) cells.push(q); if (!cells.length) continue;
+    const far = ([a, b]: number[]) => cells.reduce((m, q) => Math.max(m, (q % nx) * a + Math.floor((q % (nx * nz)) / nx) * b), -1e9), ends = normals.map((n) => [far(n[0]), far(n[STEPS])]);
+    // The middle of the layer follows from edges that were really seen. The filled part itself reaches too far back: from above, the object hides what is behind it.
+    const deep = (ends[0][0] + ends[0][1] - ends[1][0] - ends[1][1]) / 4 / lean, side = (far(left) - far(left.map((v) => -v))) / 2, x = back[0] * deep + left[0] * side, z = back[1] * deep + left[1] * side, bulge = ends.map((e, s) => [e[0] - x * normals[s][0][0] - z * normals[s][0][1], e[1] - x * normals[s][STEPS][0] - z * normals[s][STEPS][1]]);
+    for (const q of cells) { const a = (q % nx) - x, b = Math.floor((q % (nx * nz)) / nx) - z; if (normals.some((n, s) => n.some(([u, w], i) => a * u + b * w > bulge[s][0] + ((bulge[s][1] - bulge[s][0]) * i) / STEPS + 0.5))) full[q] = 0; }
+  }
+}
 function largest(v: Volume) {
   const { nx, ny, nz, full } = v, L = nx * nz, id = new Int32Array(full.length), size = [0], st: number[] = [];
   for (let q = 0; q < full.length; q++) if (full[q] && !id[q]) {
@@ -93,7 +112,7 @@ function skin(v: Volume, views: View[], progress: (f: number) => void): SoupMesh
   const X = v.nx + 2, Y = v.ny + 2, Z = v.nz + 2, P = X * Z; let d = new Float32Array(X * Y * Z);
   for (let j = 0, q = 0; j < v.ny; j++) for (let k = 0; k < v.nz; k++) for (let i = 0; i < v.nx; i++, q++) d[i + 1 + (k + 1) * X + (j + 1) * P] = v.full[q];
   for (const st of [1, X, P]) { const e = d.slice(); for (let q = st; q < d.length - st; q++) e[q] = d[q - st] * 0.25 + d[q] * 0.5 + d[q + st] * 0.25; d = e; }
-  // Keep the underside flat on the sheet.
+  // Keep the underside flat on the table.
   const verts: number[] = [], at = new Int32Array(d.length).fill(-1);
   for (let j = 0; j < Y - 1; j++) for (let k = 0; k < Z - 1; k++) for (let i = 0; i < X - 1; i++) {
     const q = i + k * X + j * P, c = [d[q], d[q + 1], d[q + X], d[q + X + 1], d[q + P], d[q + P + 1], d[q + P + X], d[q + P + X + 1]];
@@ -132,7 +151,7 @@ function skin(v: Volume, views: View[], progress: (f: number) => void): SoupMesh
   }
   evenLight(rgb, normal, got);
   // Spots no photo sees take the colour of their neighbours.
-  for (let pass = 0; pass < 60; pass++) { let left = 0; for (let q = 0; q < quads.length; q += 4) for (let r = 0; r < 4; r++) { const a = quads[q + r], b = quads[q + ((r + 1) & 3)]; if (!got[a] && got[b]) { rgb.copyWithin(a * 3, b * 3, b * 3 + 3); got[a] = 1; } else if (!got[b] && got[a]) { rgb.copyWithin(b * 3, a * 3, a * 3 + 3); got[b] = 1; } else if (!got[a]) left++; } if (!left) break; }
+  for (let pass = 0; pass < 400; pass++) { let left = 0; for (let q = 0; q < quads.length; q += 4) for (let r = 0; r < 4; r++) { const a = quads[q + r], b = quads[q + ((r + 1) & 3)]; if (!got[a] && got[b]) { rgb.copyWithin(a * 3, b * 3, b * 3 + 3); got[a] = 1; } else if (!got[b] && got[a]) { rgb.copyWithin(b * 3, a * 3, a * 3 + 3); got[b] = 1; } else if (!got[a]) left++; } if (!left) break; }
   const T = quads.length / 2, pos = new Float32Array(T * 9), col = new Uint8Array(T * 9);
   for (let q = 0, t = 0; q < quads.length; q += 4) for (const f of [[0, 1, 2], [0, 2, 3]]) { f.forEach((r, i) => { const e = quads[q + r]; for (let a = 0; a < 3; a++) { pos[t * 9 + i * 3 + a] = verts[e * 3 + a]; col[t * 9 + i * 3 + a] = rgb[e * 3 + a]; } }); t++; }
   progress(1);
@@ -166,7 +185,7 @@ function evenLight(rgb: Uint8Array, normal: Float32Array, got: Uint8Array) {
     const det = (m: number[]) => m[0] * (m[4] * m[8] - m[5] * m[7]) - m[1] * (m[3] * m[8] - m[5] * m[6]) + m[2] * (m[3] * m[7] - m[4] * m[6]), D = det(A);
     s = [0, 1, 2].map((i) => det(A.map((q, j) => (j % 3 === i ? b[(j / 3) | 0] : q))) / D);
   }
-  // Brightness as if every spot faced the light the way the sheet does.
+  // Brightness as if every spot faced the light the way the table does.
   const S = Math.hypot(...s); if (S < 0.03) return; const f = Math.min(1, 0.45 / S); s = s.map((v) => v * f);
   for (let i = 0; i < N; i++) if (got[i]) {
     const m = Math.hypot(normal[i * 3], normal[i * 3 + 1], normal[i * 3 + 2]) || 1, g = Math.exp(Math.max(-0.35, Math.min(0.6, s[1] - (s[0] * normal[i * 3] + s[1] * normal[i * 3 + 1] + s[2] * normal[i * 3 + 2]) / m)));

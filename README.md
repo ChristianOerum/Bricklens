@@ -19,20 +19,21 @@ Needs Node 24 or newer.
 | `src/catalog` | Bricks and colours, with BrickLink and LDraw numbers. Add a brick by adding a row in `parts.ts` |
 | `src/import` | Opens GLB, glTF, OBJ, STL, PLY and 3MF files, rotates and crops |
 | `src/engine` | Model to grid, colour matching, choosing bricks, checking that it holds together |
-| `src/scan` | Recording, photo matching, marker sheet, outlines and 3D shape |
+| `src/scan` | Recording, frame matching, outlines and 3D shape |
 | `src/instructions`, `src/export` | Steps, PDF, BrickLink list, CSV, LDraw and project file |
 | `src/view`, `src/ui` | 3D view and screens |
 | `scripts/availability.ts` | Turns parts data into the list of part and colour combinations that were really made |
 
 ## Limits
 
-- A recording works on ordinary tables, but needs slow, steady movement all the way around, and something with detail in view: the table, the object or the room.
-- The photo scan works from outlines. It cannot see hollows, and fills in part of the space under overhangs.
+- A recording works on ordinary tables, but needs slow, steady movement, and something with detail in view: the table, the object or the room.
+- Two rounds give the best result. Half a round also makes a model, but the colours of the side that was not filmed are a guess, and below about 150° so is the depth. On a completely plain table, put something patterned under the object.
+- The scan works from outlines. It cannot see hollows, and fills in part of the space under overhangs.
 - Until `public/availability.json` exists, the app cannot tell whether a part was ever made in the chosen colour.
 
 ## Built with
 
-three.js, js-aruco2, fflate and jsPDF (MIT), the Rubik font (SIL Open Font License 1.1), and Google's Draco decoder in
+three.js, fflate and jsPDF (MIT), the Rubik font (SIL Open Font License 1.1), and Google's Draco decoder in
 `public/draco` (Apache License 2.0, https://github.com/google/draco).
 
 LEGO® is a trademark of the LEGO Group of companies, which does not sponsor, authorize or endorse this project.

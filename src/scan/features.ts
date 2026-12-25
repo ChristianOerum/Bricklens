@@ -1,4 +1,4 @@
-import { toGrey, type Pixels } from './detect.ts';
+import { toGrey, type Pixels } from './pixels.ts';
 
 /** Distinctive spots of one photo. `desc` describes the surroundings (128 numbers each), `bits` is a short summary for fast comparing. */
 export interface Features { n: number; x: Float32Array; y: Float32Array; size: Float32Array; desc: Uint8Array; bits: Int32Array }

@@ -1,4 +1,4 @@
-/** A lived-in place for simulated photos without the marker sheet: a cloth on a table in a furnished room. */
+/** A lived-in place for simulated recordings: a table in a furnished or a bare room. */
 export interface Scene { ground: (x: number, z: number) => number[] | null; far: (from: number[], dir: number[]) => number[] }
 
 const hash = (a: number, b: number, s: number) => { let h = Math.imul(a, 374761393) ^ Math.imul(b, 668265263) ^ Math.imul(s, 1274126177); h = Math.imul(h ^ (h >>> 13), 1274126177); return ((h ^ (h >>> 16)) >>> 0) / 4294967296; };
@@ -34,4 +34,4 @@ const room = (C: number[], d: number[]): number[] => {
 /** The hard case: bare walls that give nothing to go by. */
 const bare = (C: number[], d: number[]): number[] => { const l = Math.hypot(...d), k = 0.86 + 0.08 * (d[1] / l) + 0.05 * (d[0] / l) + 0.02 * noise((d[0] / l) * 3 + C[0] / 900, (d[1] / l) * 3, 41); return [214 * k, 208 * k, 198 * k]; };
 const top = (f: (x: number, z: number) => number[]) => (x: number, z: number) => (Math.abs(x) < 420 && Math.abs(z) < 420 ? f(x, z) : null);
-export const SCENES = { woodbare: { ground: top(wood), far: bare }, wood: { ground: top(wood), far: room }, white: { ground: top(white), far: room }, cloth: { ground: (x, z) => (Math.abs(x) < 420 && Math.abs(z) < 420 ? cloth(x, z) : null), far: room }, plain: { ground: (x, z) => (Math.abs(x) < 420 && Math.abs(z) < 420 ? plain(x, z) : null), far: room } } satisfies Record<string, Scene>;
+export const SCENES = { woodbare: { ground: top(wood), far: bare }, wood: { ground: top(wood), far: room }, white: { ground: top(white), far: room }, cloth: { ground: top(cloth), far: room }, empty: { ground: top(plain), far: bare } } satisfies Record<string, Scene>;

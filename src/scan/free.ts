@@ -1,11 +1,12 @@
-import { shrink, type Pixels } from './detect.ts';
+import { shrink, type Pixels } from './pixels.ts';
 import type { Features } from './features.ts';
+import { reach } from './carve.ts';
 import { outline, reachable } from './mask.ts';
-import type { Room } from './mat.ts';
+import type { Room } from './room.ts';
 import type { Motion } from './motion.ts';
 import { centre, cholesky, project, ray, resized, type Camera } from './solve.ts';
 
-/** Usual distance between camera and object in our own units; real size is unknown without the sheet and does not matter. */
+/** Usual distance between camera and object in our own units; real size is unknown and does not matter. */
 const FAR = 400;
 const dot = (a: number[], b: number[]) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const unit = (a: number[]) => { const l = Math.hypot(...a) || 1; return a.map((v) => v / l); };
@@ -55,12 +56,19 @@ function sweep(m: Motion, feats: Features[], aim: number[], sky: number[], dist:
   }
   return { n, d, marks };
 }
+/** Which way is up. People hold the camera level, so its sideways direction is horizontal in every picture, however far they walked around. */
+function upwards(on: Camera[]): number[] {
+  const tops = unit([0, 1, 2].map((i) => on.reduce((s, c) => s - c.R[3 + i], 0))), A = new Float64Array(9);
+  // From nearly one spot the sideways directions are all alike; then the top of the pictures decides.
+  for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) A[i * 3 + j] = on.reduce((s, c) => s + c.R[i] * c.R[j], 0) + on.length * 0.02 * ((i === j ? 1.001 : 0) - tops[i] * tops[j]);
+  let up = tops; for (let k = 0; k < 12; k++) { const x = cholesky(A.slice(), Float64Array.from(up), 3); if (!x) return tops; up = unit([...x]); } return dot(up, tops) < 0 ? up.map((v) => -v) : up;
+}
 /** Find the table and what the photos look at, then turn everything so the table is flat at height 0. */
 export function settle(m: Motion, side: { w: number; h: number }[], feats: Features[]): { cams: (Camera | null)[]; room: Room } | null {
   const on = m.cams.filter((c): c is Camera => !!c), C = on.map(centre), A = new Float64Array(9), b = new Float64Array(3);
   on.forEach((c, q) => { const d = c.R.slice(6, 9); for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) { const v = (i === j ? 1 : 0) - d[i] * d[j]; A[i * 3 + j] += v; b[i] += v * C[q][j]; } });
   const look = cholesky(A, b, 3); if (!look) return null; const aim = [...look], dist = C.map((c) => Math.hypot(...c.map((v, i) => v - aim[i]))).sort((p, q) => p - q)[C.length >> 1];
-  const sky = unit([0, 1, 2].map((i) => on.reduce((s, c) => s - c.R[3 + i], 0))), P = m.spots.map((s) => s.p).filter((p) => Math.hypot(...p.map((v, i) => v - aim[i])) < dist * 1.6); let flat: Flat | null = null;
+  const sky = upwards(on), P = m.spots.map((s) => s.p).filter((p) => Math.hypot(...p.map((v, i) => v - aim[i])) < dist * 1.6); let flat: Flat | null = null;
   let s = 5; const rnd = () => (s = (Math.imul(s, 1664525) + 1013904223) >>> 0) / 4294967296, tol = dist * 0.006, found: { n: number[]; d: number; c: number }[] = [];
   if (P.length >= 30) for (let it = 0; it < 1500; it++) {
     const [p, q, r] = [0, 0, 0].map(() => P[Math.floor(rnd() * P.length)]); let n = unit(cross(q.map((v, i) => v - p[i]), r.map((v, i) => v - p[i]))); if (dot(n, sky) < 0) n = n.map((v) => -v); if (!(dot(n, sky) > 0.75)) continue;
@@ -73,7 +81,7 @@ export function settle(m: Motion, side: { w: number; h: number }[], feats: Featu
   if (most >= 60) flat = found.filter((f) => f.c > most * 0.5 && broad(f) >= 20).sort((p, q) => dot(q.n, aim) - q.d - (dot(p.n, aim) - p.d) || q.c - p.c)[0] ?? null;
   let on3 = P, near3 = tol; if (!flat) { const bare = sweep(m, feats, aim, sky, dist); if (bare) { flat = bare; on3 = bare.marks; near3 = dist * 0.02; }
     else { // Nothing on the table at all: it must be right under the lowest details of the object.
-      const low = m.spots.filter(({ p, seen }) => seen.length > 3 && Math.hypot(...p.map((v, i) => v - aim[i])) < dist * 0.35).map(({ p }) => dot(sky, p)).sort((a, b) => a - b); if (low.length < 25) return null; flat = { n: sky, d: low[Math.floor(low.length * 0.02)] - dist * 0.01 }; on3 = [];
+      const lows = (often: number) => m.spots.filter(({ p, seen }) => seen.length >= often && Math.hypot(...p.map((v, i) => v - aim[i])) < dist * 0.35).map(({ p }) => dot(sky, p)).sort((a, b) => a - b), sure = lows(4), low = sure.length < 25 ? lows(3) : sure; if (low.length < 12) return null; flat = { n: sky, d: low[Math.floor(low.length * 0.02)] - dist * 0.01 }; on3 = [];
     } } let { n, d } = flat;
   for (let k = 0; k < 5; k++, near3 = Math.max(tol, near3 * 0.6)) {
     const near = on3.filter((v) => Math.abs(dot(n, v) - d) < near3); if (near.length < 6) break; const mid = [0, 1, 2].map((i) => near.reduce((t, v) => t + v[i], 0) / near.length), x = unit(cross(n, Math.abs(n[0]) < 0.7 ? [1, 0, 0] : [0, 1, 0])), y = cross(n, x); let xx = 1e-12, xy = 0, yy = 1e-12, xz = 0, yz = 0;
@@ -137,10 +145,17 @@ export function clearTable(shots: Shot[], room: Room): Table {
   }
   paint = gain.map((g, q) => field(g, shots[q].photo.w, shots[q].photo.h));
   for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) { const q = i + j * n; sure[q] = settleCell((i + 0.5) * CELL - REACH, (j + 0.5) * CELL - REACH, mean); if (sure[q]) { rgb[q * 3] = mean[0]; rgb[q * 3 + 1] = mean[1]; rgb[q * 3 + 2] = mean[2]; } }
-  // Under the object every photo sees the object: a colour the open table never has is not table.
+  // After a short walk part of the table was behind the object whenever it was in view. Find such places, on a coarse grid.
+  const B = 10, m = Math.ceil(n / B), hid = new Uint8Array(m * m), R = Math.max(room.halfW, room.halfD) * (shots[0]?.mask ? 0.85 : 0.5), top = room.height * 1.25;
+  if (reach(shots.map((s) => s.cam)).around < 240) for (let j = 0; j < m; j++) for (let i = 0; i < m; i++) {
+    const x = (i + 0.5) * B * CELL - REACH, z = (j + 0.5) * B * CELL - REACH; let k = 0, seen = 0;
+    for (let q = 0; q < N; q++) { const c = C[q], [u, v, d] = project(shots[q].cam, x, 0, z); if (d < 1 || u < 0 || v < 0 || u >= shots[q].photo.w || v >= shots[q].photo.h) continue; seen++; const ex = x - c[0], ez = z - c[2], t = Math.max(0, 1 - top / c[1], Math.min(1, -(c[0] * ex + c[2] * ez) / (ex * ex + ez * ez))); if (Math.hypot(c[0] + ex * t, c[2] + ez * t) < R) k++; } if (k >= seen * 0.34 && k) hid[i + j * m] = 1; // as few as settle the colour of a place
+  }
+  const behind = (q: number) => hid[Math.floor((q % n) / B) + Math.floor(Math.floor(q / n) / B) * m];
+  // There, and under the object, the photos show the object: a colour the open table never has is not table.
   const usual = new Float32Array(4096), key = (q: number) => ((rgb[q * 3] >> 4) << 8) | ((rgb[q * 3 + 1] >> 4) << 4) | (rgb[q * 3 + 2] >> 4); let all = 0;
-  for (let q = 0; q < sure.length; q++) if (sure[q]) { const x = ((q % n) + 0.5) * CELL - REACH, z = (Math.floor(q / n) + 0.5) * CELL - REACH; if (Math.max(Math.abs(x) / room.halfW, Math.abs(z) / room.halfD) > 0.85) { usual[key(q)]++; all++; } }
-  const spread = soften(usual); for (let q = 0; q < sure.length; q++) if (sure[q] && all) { const x = ((q % n) + 0.5) * CELL - REACH, z = (Math.floor(q / n) + 0.5) * CELL - REACH; if (Math.abs(x) < room.halfW * 0.85 && Math.abs(z) < room.halfD * 0.85 && spread[key(q)] < all * 0.00012) sure[q] = 0; }
+  for (let q = 0; q < sure.length; q++) if (sure[q]) { const x = ((q % n) + 0.5) * CELL - REACH, z = (Math.floor(q / n) + 0.5) * CELL - REACH; if (Math.max(Math.abs(x) / room.halfW, Math.abs(z) / room.halfD) > 0.85 && !behind(q)) { usual[key(q)]++; all++; } }
+  const spread = soften(usual); for (let q = 0; q < sure.length; q++) if (sure[q] && all) { const x = ((q % n) + 0.5) * CELL - REACH, z = (Math.floor(q / n) + 0.5) * CELL - REACH; if (((Math.abs(x) < room.halfW * 0.85 && Math.abs(z) < room.halfD * 0.85) || behind(q)) && spread[key(q)] < all * 0.00012) sure[q] = 0; }
   return { n, cell: CELL, rgb, sure, gain };
 }
 /** Spread a colour count over neighbouring shades. */
@@ -148,18 +163,18 @@ function soften(a: Float32Array): Float32Array { for (const st of [1, 16, 256]) 
 
 /** How much each pixel looks like the object, 0 to 255, by comparing with the empty table and with typical colours. */
 export function standsOut(p: Pixels, cam: Camera, table: Table, q: number, room: Room, known?: Uint8Array | null): Uint8Array {
-  const { w, h, data } = p, N = w * h, out = new Uint8Array(N), reach = reachable(cam, w, h, room), C = centre(cam), g = table.gain[q].c.map(Math.exp), light = field(table.gain[q], w, h), diff = new Int16Array(N).fill(-1), { n, cell, rgb, sure } = table;
+  const { w, h, data } = p, N = w * h, out = new Uint8Array(N), near = reachable(cam, w, h, room), C = centre(cam), g = table.gain[q].c.map(Math.exp), light = field(table.gain[q], w, h), diff = new Int16Array(N).fill(-1), { n, cell, rgb, sure } = table;
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-    const i = x + y * w; if (known && !reach[i]) continue; const d = ray(cam, x + 0.5, y + 0.5); if (d[1] >= -1e-6) continue; const s = -C[1] / d[1], a = Math.floor((C[0] + d[0] * s + REACH) / cell), b = Math.floor((C[2] + d[2] * s + REACH) / cell); if (a < 3 || b < 3 || a >= n - 3 || b >= n - 3) continue; if (!sure[a + b * n]) { diff[i] = UNDER; continue; }
+    const i = x + y * w; if (known && !near[i]) continue; const d = ray(cam, x + 0.5, y + 0.5); if (d[1] >= -1e-6) continue; const s = -C[1] / d[1], a = Math.floor((C[0] + d[0] * s + REACH) / cell), b = Math.floor((C[2] + d[2] * s + REACH) / cell); if (a < 3 || b < 3 || a >= n - 3 || b >= n - 3) continue; if (!sure[a + b * n]) { diff[i] = UNDER; continue; }
     // Seen at a low angle one pixel covers many cells; accept any shade found close by.
     const len = Math.hypot(d[0], d[1], d[2]), r = Math.min(3, Math.max(1, Math.round((len * s * len) / -d[1] / cam.f / cell / 2))); let e = 0;
     for (let c = 0; c < 3; c++) { let lo = 255, hi = 0; for (let v = -r; v <= r; v++) for (let u = -r; u <= r; u++) { const k = a + u + (b + v) * n; if (!sure[k]) continue; const z = rgb[k * 3 + c]; if (z < lo) lo = z; if (z > hi) hi = z; } const v = data[i * 4 + c] * g[c] * light[i], m = v < lo * 0.9 ? lo * 0.9 - v : v > hi * 1.06 ? v - hi * 1.06 : 0; e += m * m; }
     diff[i] = Math.min(255, Math.max(0, (Math.sqrt(e) - 8) * 6));
   }
   const fore = new Float32Array(4096), back = new Float32Array(4096), key = (i: number) => ((data[i * 4] >> 4) << 8) | ((data[i * 4 + 1] >> 4) << 4) | (data[i * 4 + 2] >> 4); let nf = 1, nb = 1;
-  for (let i = 0; i < N; i++) { if (reach[i] && diff[i] > 190 && (!known || known[i])) { fore[key(i)]++; nf++; } else if (!reach[i] || (known && !known[i]) || (diff[i] >= 0 && diff[i] < 40)) { back[key(i)]++; nb++; } }
+  for (let i = 0; i < N; i++) { if (near[i] && diff[i] > 190 && (!known || known[i])) { fore[key(i)]++; nf++; } else if (!near[i] || (known && !known[i]) || (diff[i] >= 0 && diff[i] < 40)) { back[key(i)]++; nb++; } }
   const F = soften(fore), K = soften(back), like = new Float32Array(4096).map((_, k) => { const a = F[k] / nf, b = K[k] / nb; return (a + 2e-5) / (a + b + 4e-5); });
-  for (let i = 0; i < N; i++) { if (!reach[i]) continue; const c = like[key(i)]; out[i] = diff[i] === UNDER ? WEAK + 40 + 145 * c : diff[i] < 0 ? WEAK + 145 * c : Math.max(0, Math.min(255, diff[i] + (c - 0.5) * 110)); }
+  for (let i = 0; i < N; i++) { if (!near[i]) continue; const c = like[key(i)]; out[i] = diff[i] === UNDER ? WEAK + 40 + 145 * c : diff[i] < 0 ? WEAK + 145 * c : Math.max(0, Math.min(255, diff[i] + (c - 0.5) * 110)); }
   return out;
 }
 /** Spots that look like the object in nearly all photos, as a list of centres with the grid step. */
@@ -183,11 +198,11 @@ function cover({ cam, photo: { w, h } }: Shot, { p, s }: { p: number[][]; s: num
 
 export interface Apart { cams: Camera[]; room: Room; likes: Uint8Array[]; gain: Light[] }
 /** Tell the object from its surroundings in all photos together. */
-export function takeApart(photos: Pixels[], cams: Camera[], room: Room, progress: (f: number) => void = () => {}): Apart | null {
+export function takeApart(photos: Pixels[], cams: Camera[], room: Room, progress: (f: number, note: string) => void = () => {}): Apart | null {
   const half = photos.map((p) => shrink(p, Math.round(Math.max(p.w, p.h) / 2))); let shots: Shot[] = half.map((photo, i) => ({ photo, cam: resized(cams[i], photo.w / photos[i].w) })), likes: Uint8Array[] = [], gain: Light[] = [];
   for (let round = 0; round < 3; round++) {
     const table = clearTable(shots, room); gain = table.gain;
-    likes = shots.map((s, q) => { progress((round + (q + 1) / shots.length) / 3); return standsOut(s.photo, s.cam, table, q, room, s.mask); });
+    likes = shots.map((s, q) => { progress([0, 0.12, 0.56][round] + ([0.12, 0.44, 0.44][round] * (q + 1)) / shots.length, `pass ${round + 1} of 3`); return standsOut(s.photo, s.cam, table, q, room, s.mask); });
     const found = agree(shots, likes, room); if (found.p.length < 40) return null;
     if (round === 2) { shots.forEach((s, q) => { const near = cover(s, found, 2); likes[q].forEach((_, i) => { if (!near[i]) likes[q][i] = 0; }); }); break; }
     // Move the middle of the room to the object and make the room fit it.

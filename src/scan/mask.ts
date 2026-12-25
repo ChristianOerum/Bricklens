@@ -1,80 +1,5 @@
-import type { Pixels } from './detect.ts';
-import { ROOM, SHEET, printedAt, type Room } from './mat.ts';
-import { centre, project, ray, type Camera } from './solve.ts';
-
-/** Score where the paper edge makes it impossible to tell; other photos decide. */
-export const UNSURE = 80;
-/**
- * How much each pixel looks like the object, 0 to 255. On the sheet we know what
- * should be there (white paper or a black marker), elsewhere the backdrop is learned
- * from the parts of the photo the object cannot reach.
- */
-export function likelihood(p: Pixels, cam: Camera): Uint8Array {
-  const { w, h, data } = p, n = w * h, C = centre(cam), out = new Uint8Array(n);
-  const kind = new Int8Array(n).fill(-1), reach = reachable(cam, w, h);
-  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-    const d = ray(cam, x + 0.5, y + 0.5); if (d[1] >= -1e-6) continue;
-    const s = -C[1] / d[1]; kind[x + y * w] = printedAt(C[0] + d[0] * s, C[2] + d[2] * s);
-  }
-  // What the sheet looks like in this photo: smooth light on its colour, plus the black of the ink.
-  const field = fitLight(data, kind, reach, w, h), ink = [0, 1, 2].map((c) => medianOf(data, kind, c, 0, 35));
-  const pick = (k: number) => shades(data, kind, reach, w, h, k), backdrop = pick(-1), paper = [...pick(2), ...pick(3)], page = pick(4);
-  // Where paper meets table the photo shows a mix of the two.
-  const table = unusual(backdrop), rim = unusual([...backdrop, ...paper], backdrop.flatMap((a) => paper.map((b) => [a, b]))), band = unusual(page.length ? [...page, ...paper] : []);
-  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-    const i = x + y * w, q = i * 4, me = kind[i]; if (!reach[i]) continue;
-    if (me === -1) {
-      let near = false; for (const [a, b] of [[2, 0], [-2, 0], [0, 2], [0, -2]]) { const X = x + a, Y = y + b; if (X >= 0 && Y >= 0 && X < w && Y < h && kind[X + Y * w] !== -1) near = true; }
-      out[i] = near ? Math.max(UNSURE, rim(data, q)) : table(data, q); continue;
-    }
-    if (me > 1) { out[i] = Math.max(UNSURE, me === 4 ? band(data, q) : rim(data, q)); continue; }
-    // Next to a printed edge the exact shade is uncertain: accept anything between ink and paper.
-    let edge = false, rimmed = false;
-    for (const [a, b] of [[2, 0], [-2, 0], [0, 2], [0, -2], [1, 1], [-1, -1], [1, -1], [-1, 1]]) { const X = x + a, Y = y + b; if (X < 0 || Y < 0 || X >= w || Y >= h) continue; const k = kind[X + Y * w]; if (k !== me) { edge = true; if (k > 1 || k < 0) rimmed = true; } }
-    if (rimmed) { out[i] = UNSURE; continue; }
-    const L = field.map((f) => Math.max(20, f(x / w, y / h)));
-    // Shadows only make paper darker, they do not change its colour.
-    const base = me === 1 && !edge ? [0, 0, 0] : ink; let dot = 0, len = 0; for (let c = 0; c < 3; c++) { const v = L[c] - base[c]; dot += (data[q + c] - base[c]) * v; len += v * v; }
-    const [lo, hi] = edge ? [-0.2, 1.25] : me === 0 ? [-0.2, 0.3] : [0.5, 1.25], t = Math.max(lo, Math.min(hi, dot / Math.max(1, len)));
-    let d = 0; for (let c = 0; c < 3; c++) d += (data[q + c] - base[c] - t * (L[c] - base[c])) ** 2;
-    out[i] = Math.max(0, Math.min(255, (Math.sqrt(d) / Math.max(60, (L[0] + L[1] + L[2]) / 3)) * 4 * 255));
-  }
-  return out;
-}
-/** Even out exposure and colour casts, using the bare paper edge as the white reference. */
-export function balance(p: Pixels, cam: Camera): Pixels {
-  const { w, h, data } = p, kind = new Int8Array(w * h).fill(-1), C = centre(cam);
-  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const d = ray(cam, x + 0.5, y + 0.5); if (d[1] < -1e-6) { const s = -C[1] / d[1]; kind[x + y * w] = printedAt(C[0] + d[0] * s, C[2] + d[2] * s); } }
-  const g = [0, 1, 2].map((c) => Math.max(0.6, Math.min(2.5, 238 / medianOf(data, kind, c, 3, 238)))), o = new Uint8ClampedArray(data.length);
-  for (let i = 0; i < data.length; i += 4) { for (let c = 0; c < 3; c++) o[i + c] = data[i + c] * g[c]; o[i + 3] = 255; }
-  return { w, h, data: o };
-}
-function medianOf(data: Uint8ClampedArray, kind: Int8Array, c: number, want: number, other: number): number {
-  const count = new Uint32Array(256); let n = 0; for (let i = 0; i < kind.length; i++) if (kind[i] === want) { count[data[i * 4 + c]]++; n++; }
-  if (n < 40) return other; let s = 0, v = 0; while ((s += count[v]) < n / 2) v++; return v;
-}
-/** The usual shades of a region, learned from places the object cannot reach. */
-function shades(data: Uint8ClampedArray, kind: Int8Array, reach: Uint8Array, w: number, h: number, want: number): number[][] {
-  const step = want > 0 ? 1 : Math.max(1, Math.round(Math.sqrt((w * h) / 40000))), back = new Map<number, number>(); let total = 0;
-  for (let y = 0; y < h; y += step) for (let x = 0; x < w; x += step) { const i = x + y * w; if (kind[i] === want && !reach[i]) { const k = bin(data, i * 4); back.set(k, (back.get(k) ?? 0) + 1); total++; } }
-  return [...back].filter(([, c]) => c > total * 0.002).sort((a, b) => b[1] - a[1]).slice(0, 60).map(([k]) => unbin(k));
-}
-/** Score how unusual a pixel is next to known shades, and mixes of pairs of them. */
-function unusual(known: number[][], mixes: number[][][] = []) {
-  const memo = new Map<number, number>();
-  return (d: Uint8ClampedArray, q: number): number => {
-    if (!known.length) return UNSURE;
-    const k = bin(d, q); let v = memo.get(k); if (v !== undefined) return v;
-    const p = unbin(k); v = 1e9; for (const c of known) v = Math.min(v, Math.hypot(p[0] - c[0], p[1] - c[1], p[2] - c[2]));
-    if (v > 11) for (const [a, b] of mixes) {
-      const e = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], t = Math.max(0, Math.min(1, ((p[0] - a[0]) * e[0] + (p[1] - a[1]) * e[1] + (p[2] - a[2]) * e[2]) / Math.max(1, e[0] ** 2 + e[1] ** 2 + e[2] ** 2)));
-      v = Math.min(v, Math.hypot(p[0] - a[0] - t * e[0], p[1] - a[1] - t * e[1], p[2] - a[2] - t * e[2]));
-    }
-    v = Math.max(0, Math.min(255, (v - 11) * 5.5)); memo.set(k, v); return v;
-  };
-}
-const unbin = (k: number) => [((k >> 10) << 3) + 4, (((k >> 5) & 31) << 3) + 4, ((k & 31) << 3) + 4];
-const bin = (d: Uint8ClampedArray, q: number) => ((d[q] >> 3) << 10) | ((d[q + 1] >> 3) << 5) | (d[q + 2] >> 3);
+import { ROOM, type Room } from './room.ts';
+import { project, type Camera } from './solve.ts';
 
 /** Pixels where an object standing in the free middle could appear. */
 export function reachable(cam: Camera, w: number, h: number, room: Room = ROOM): Uint8Array {
@@ -91,28 +16,6 @@ export function reachable(cam: Camera, w: number, h: number, room: Room = ROOM):
     for (let x = Math.max(0, Math.floor(a)); x < Math.min(w, b); x++) m[x + y * w] = 1;
   }
   return m;
-}
-
-/** Smooth light over the sheet, one value per colour channel, as a gentle slope across the photo. */
-function fitLight(data: Uint8ClampedArray, kind: Int8Array, reach: Uint8Array, w: number, h: number): ((x: number, y: number) => number)[] {
-  const step = Math.max(2, Math.round(Math.sqrt((w * h) / 20000))), pts: { x: number; y: number; c: number[]; free: boolean }[] = [];
-  for (let y = 0; y < h; y += step) for (let x = 0; x < w; x += step) { const i = x + y * w; if (kind[i] === 1) pts.push({ x: x / w, y: y / h, c: [data[i * 4], data[i * 4 + 1], data[i * 4 + 2]], free: !reach[i] }); }
-  if (pts.length < 30) return [0, 1, 2].map(() => () => 220);
-  // Begin with paper the object cannot cover, then add whatever agrees in all three channels.
-  const free = pts.filter((p) => p.free); let use = free.length > 60 ? free : pts;
-  const mid = [0, 1, 2].map((c) => use.map((p) => p.c[c]).sort((a, b) => a - b)[use.length >> 1]);
-  let k = mid.map((v) => [v, 0, 0]); use = use.filter((p) => p.c.every((v, c) => Math.abs(v - mid[c]) < 25 + mid[c] * 0.25));
-  const det = (m: number[]) => m[0] * (m[4] * m[8] - m[5] * m[7]) - m[1] * (m[3] * m[8] - m[5] * m[6]) + m[2] * (m[3] * m[7] - m[4] * m[6]);
-  for (let it = 0; it < 6 && use.length >= 30; it++) {
-    const A = [0, 0, 0, 0, 0, 0, 0, 0, 0], B = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
-    for (const { x, y, c } of use) { const r = [1, x, y]; for (let i = 0; i < 3; i++) { for (let q = 0; q < 3; q++) B[q][i] += r[i] * c[q]; for (let j = 0; j < 3; j++) A[i * 3 + j] += r[i] * r[j]; } }
-    // A little stiffness keeps the slope sensible when only a corner of the sheet is free.
-    for (const i of [1, 2]) { A[i * 3 + i] += use.length * 0.002; }
-    const D = det(A); if (Math.abs(D) < 1e-9) break;
-    k = B.map((b) => [0, 1, 2].map((i) => det(A.map((q, j) => (j % 3 === i ? b[(j / 3) | 0] : q))) / D));
-    use = (it < 2 && free.length > 60 ? free : pts).filter((p) => p.c.every((v, c) => Math.abs(v - (k[c][0] + k[c][1] * p.x + k[c][2] * p.y)) < 8 + mid[c] * 0.08));
-  }
-  return k.map(([a, b, c]) => (x: number, y: number) => a + b * x + c * y);
 }
 
 export interface Stroke { x: number; y: number; r: number; add: boolean }
@@ -165,5 +68,3 @@ function regions(a: Uint8Array, w: number, h: number, v: number) {
   }
   return { id, size };
 }
-/** SHEET is re-exported for the coverage hints. */
-export { SHEET };
