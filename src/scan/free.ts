@@ -1,4 +1,5 @@
 import { shrink, type Pixels } from './detect.ts';
+import type { Features } from './features.ts';
 import { outline, reachable } from './mask.ts';
 import type { Room } from './mat.ts';
 import type { Motion } from './motion.ts';
@@ -10,23 +11,72 @@ const dot = (a: number[], b: number[]) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2
 const unit = (a: number[]) => { const l = Math.hypot(...a) || 1; return a.map((v) => v / l); };
 const cross = (a: number[], b: number[]) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 
+/** A flat surface as its upward direction and height along it. */
+interface Flat { n: number[]; d: number }
+type Rays = { C: number[]; dirs: Float32Array }[];
+/** Find a nearly bare table: at the right height, the few crumbs and scratches seen by many photos fall on the same places. */
+function sweep(m: Motion, feats: Features[], aim: number[], sky: number[], dist: number): (Flat & { marks: number[][] }) | null {
+  // Details with a known place, mostly on the object, only count for surfaces that pass through them.
+  const known = m.cams.map(() => new Set<number>()); for (const { seen } of m.spots) for (const [c, f] of seen) known[c].add(f);
+  const all: Rays = m.cams.flatMap((c, q) => { if (!c) return []; const F = feats[q], o: number[] = []; for (let i = 0; i < F.n; i++) { if (known[q].has(i)) continue; const d = ray(c, F.x[i], F.y[i]), l = Math.hypot(...d); if (dot(d, sky) < -0.2 * l) o.push(d[0] / l, d[1] / l, d[2] / l); } return [{ C: centre(c), dirs: Float32Array.from(o) }]; });
+  const near = m.spots.filter(({ p, seen }) => seen.length > 4 && Math.hypot(...p.map((v, i) => v - aim[i])) < dist), wide = dist * 0.1, many = Math.max(5, all.length * 0.09), G = 512, last = new Int32Array(G * G), hits = new Uint8Array(G * G), tile = new Uint8Array(1024), far = (dist * 0.9) ** 2, own = (dist * 0.22) ** 2;
+  const score = ({ n, d }: Flat, cell: number): number => {
+    const x = unit(cross(n, Math.abs(n[0]) < 0.7 ? [1, 0, 0] : [0, 1, 0])), y = cross(n, x), ax = dot(aim, x), ay = dot(aim, y); last.fill(-1); hits.fill(0); tile.fill(0); let sum = 0;
+    // Marks spread over the table count, not many on one spot, and those in the middle hardly: there the object stands.
+    const mark = (u: number, v: number) => { const t = (Math.floor(u / wide) + 16) * 32 + Math.floor(v / wide) + 16; if (tile[t] < (u * u + v * v < own ? 1 : 3)) { tile[t]++; sum++; } };
+    for (const { p } of near) if (Math.abs(dot(n, p) - d) < cell * 0.7) mark(dot(p, x) - ax, dot(p, y) - ay);
+    all.forEach(({ C, dirs }, q) => { const up = dot(n, C) - d, cx = dot(C, x) - ax, cy = dot(C, y) - ay; if (up <= 0) return; for (let i = 0; i < dirs.length; i += 3) {
+      const a = dirs[i], b = dirs[i + 1], c = dirs[i + 2], down = -(a * n[0] + b * n[1] + c * n[2]); if (down < 0.2) continue; const s = up / down, u = cx + s * (a * x[0] + b * x[1] + c * x[2]), v = cy + s * (a * y[0] + b * y[1] + c * y[2]); if (u * u + v * v > far) continue;
+      const k = (Math.floor(u / cell) + G / 2) * G + Math.floor(v / cell) + G / 2; if (last[k] === q) continue; last[k] = q; if (++hits[k] === Math.ceil(many)) mark(u, v);
+    } }); return sum;
+  };
+  // The average photo is only roughly level, so small tilts are tried along with every height.
+  const x = unit(cross(sky, Math.abs(sky[0]) < 0.7 ? [1, 0, 0] : [0, 1, 0])), y = cross(sky, x), list: (Flat & { s: number })[] = [];
+  for (let i = -3; i <= 3; i++) for (let j = -3; j <= 3; j++) { const n = unit(sky.map((v, a) => v + 0.025 * (i * x[a] + j * y[a]))); for (let h = -0.1; h < 0.5; h += 0.01) { const f = { n, d: dot(n, aim) - h * dist }; list.push({ ...f, s: score(f, dist * 0.02) }); } }
+  let best: (Flat & { s: number }) | null = null;
+  for (const start of list.sort((a, b) => b.s - a.s).slice(0, 12)) {
+    let f: Flat & { s: number } = start;
+    for (const [step, cell] of [[0.012, 0.012], [0.006, 0.008], [0.003, 0.005], [0.0015, 0.005]]) {
+      f = { ...f, s: score(f, cell * dist) };
+      for (let round = 0; round < 4; round++) { const u = unit(cross(f.n, Math.abs(f.n[0]) < 0.7 ? [1, 0, 0] : [0, 1, 0])), v = cross(f.n, u), h = dot(f.n, aim) - f.d; let win = f; for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) for (let k = -1; k <= 1; k++) { if (!i && !j && !k) continue; const n = unit(f.n.map((w, a) => w + step * (i * u[a] + j * v[a]))), g = { n, d: dot(n, aim) - h - k * step * 0.4 * dist }, s = score(g, cell * dist); if (s > win.s) win = { ...g, s }; } if (win === f) break; f = win; }
+    }
+    if (!best || f.s > best.s) best = f;
+  }
+  if (!best || best.s < 6) return null;
+  // Work out where each mark really is: the point closest to all lines of sight that meet there.
+  const { n, d } = best, u = unit(cross(n, Math.abs(n[0]) < 0.7 ? [1, 0, 0] : [0, 1, 0])), v = cross(n, u), cell = dist * 0.02, meet = new Map<string, Map<number, { C: number[]; r: number[] }>>(), marks: number[][] = [];
+  all.forEach(({ C, dirs }, q) => { for (let i = 0; i < dirs.length; i += 3) { const r = [dirs[i], dirs[i + 1], dirs[i + 2]], down = -dot(n, r); if (down < 0.2) continue; const p = C.map((c, a) => c + (r[a] * (dot(n, C) - d)) / down); if (Math.hypot(...p.map((w, a) => w - aim[a])) > dist) continue; const k = `${Math.floor(dot(p, u) / cell)},${Math.floor(dot(p, v) / cell)}`; if (!meet.has(k)) meet.set(k, new Map()); meet.get(k)!.set(q, { C, r }); } });
+  for (const m of meet.values()) {
+    let l = [...m.values()]; for (let round = 0; round < 4 && l.length >= many; round++) {
+      const A = new Float64Array(9), b = new Float64Array(3); for (const { C, r } of l) for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) { const w = (i === j ? 1 : 0) - r[i] * r[j]; A[i * 3 + j] += w; b[i] += w * C[j]; }
+      const s = cholesky(A, b, 3); if (!s) break; const p = [...s], miss = ({ C, r }: { C: number[]; r: number[] }) => { const e = p.map((w, i) => w - C[i]), t = dot(e, r); return Math.sqrt(Math.max(0, dot(e, e) - t * t)); }, off = l.map(miss).sort((a, b) => a - b), mid = off[off.length >> 1];
+      if (round === 3) { if (mid < dist * 0.002) marks.push(p); break; } l = l.filter((o) => miss(o) <= Math.max(mid * 2, dist * 0.002));
+    }
+  }
+  return { n, d, marks };
+}
 /** Find the table and what the photos look at, then turn everything so the table is flat at height 0. */
-export function settle(m: Motion, side: { w: number; h: number }[]): { cams: (Camera | null)[]; room: Room } | null {
+export function settle(m: Motion, side: { w: number; h: number }[], feats: Features[]): { cams: (Camera | null)[]; room: Room } | null {
   const on = m.cams.filter((c): c is Camera => !!c), C = on.map(centre), A = new Float64Array(9), b = new Float64Array(3);
   on.forEach((c, q) => { const d = c.R.slice(6, 9); for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) { const v = (i === j ? 1 : 0) - d[i] * d[j]; A[i * 3 + j] += v; b[i] += v * C[q][j]; } });
   const look = cholesky(A, b, 3); if (!look) return null; const aim = [...look], dist = C.map((c) => Math.hypot(...c.map((v, i) => v - aim[i]))).sort((p, q) => p - q)[C.length >> 1];
-  const sky = unit([0, 1, 2].map((i) => on.reduce((s, c) => s - c.R[3 + i], 0))), P = m.spots.map((s) => s.p).filter((p) => Math.hypot(...p.map((v, i) => v - aim[i])) < dist * 1.6); if (P.length < 30) return null;
+  const sky = unit([0, 1, 2].map((i) => on.reduce((s, c) => s - c.R[3 + i], 0))), P = m.spots.map((s) => s.p).filter((p) => Math.hypot(...p.map((v, i) => v - aim[i])) < dist * 1.6); let flat: Flat | null = null;
   let s = 5; const rnd = () => (s = (Math.imul(s, 1664525) + 1013904223) >>> 0) / 4294967296, tol = dist * 0.006, found: { n: number[]; d: number; c: number }[] = [];
-  for (let it = 0; it < 1500; it++) {
+  if (P.length >= 30) for (let it = 0; it < 1500; it++) {
     const [p, q, r] = [0, 0, 0].map(() => P[Math.floor(rnd() * P.length)]); let n = unit(cross(q.map((v, i) => v - p[i]), r.map((v, i) => v - p[i]))); if (dot(n, sky) < 0) n = n.map((v) => -v); if (!(dot(n, sky) > 0.75)) continue;
     const d = dot(n, p), up = dot(n, aim) - d; if (up < -dist * 0.12 || up > dist * 0.6 || C.some((c) => dot(n, c) < d)) continue;
     let c = 0; for (const v of P) if (Math.abs(dot(n, v) - d) < tol) c++; found.push({ n, d, c });
   }
-  if (!found.length) return null; const most = Math.max(...found.map((f) => f.c)); if (most < 20) return null;
+  const most = Math.max(0, ...found.map((f) => f.c));
   // The table is the lowest flat thing with many spots; the top of a box may hold many too.
-  let { n, d } = found.filter((f) => f.c > most * 0.5).sort((p, q) => dot(q.n, aim) - q.d - (dot(p.n, aim) - p.d) || q.c - p.c)[0];
-  for (let k = 0; k < 5; k++) {
-    const near = P.filter((v) => Math.abs(dot(n, v) - d) < tol), mid = [0, 1, 2].map((i) => near.reduce((t, v) => t + v[i], 0) / near.length), x = unit(cross(n, Math.abs(n[0]) < 0.7 ? [1, 0, 0] : [0, 1, 0])), y = cross(n, x); let xx = 1e-12, xy = 0, yy = 1e-12, xz = 0, yz = 0;
+  const broad = ({ n, d }: Flat) => new Set(P.filter((v) => Math.abs(dot(n, v) - d) < tol).map((v) => v.map((q, i) => Math.round((q - aim[i]) / (dist * 0.12))).join())).size;
+  if (most >= 60) flat = found.filter((f) => f.c > most * 0.5 && broad(f) >= 20).sort((p, q) => dot(q.n, aim) - q.d - (dot(p.n, aim) - p.d) || q.c - p.c)[0] ?? null;
+  let on3 = P, near3 = tol; if (!flat) { const bare = sweep(m, feats, aim, sky, dist); if (bare) { flat = bare; on3 = bare.marks; near3 = dist * 0.02; }
+    else { // Nothing on the table at all: it must be right under the lowest details of the object.
+      const low = m.spots.filter(({ p, seen }) => seen.length > 3 && Math.hypot(...p.map((v, i) => v - aim[i])) < dist * 0.35).map(({ p }) => dot(sky, p)).sort((a, b) => a - b); if (low.length < 25) return null; flat = { n: sky, d: low[Math.floor(low.length * 0.02)] - dist * 0.01 }; on3 = [];
+    } } let { n, d } = flat;
+  for (let k = 0; k < 5; k++, near3 = Math.max(tol, near3 * 0.6)) {
+    const near = on3.filter((v) => Math.abs(dot(n, v) - d) < near3); if (near.length < 6) break; const mid = [0, 1, 2].map((i) => near.reduce((t, v) => t + v[i], 0) / near.length), x = unit(cross(n, Math.abs(n[0]) < 0.7 ? [1, 0, 0] : [0, 1, 0])), y = cross(n, x); let xx = 1e-12, xy = 0, yy = 1e-12, xz = 0, yz = 0;
     for (const v of near) { const e = v.map((q, i) => q - mid[i]), a = dot(e, x), g = dot(e, y), z = dot(e, n); xx += a * a; xy += a * g; yy += g * g; xz += a * z; yz += g * z; }
     const D = xx * yy - xy * xy, u = (xz * yy - yz * xy) / D, w = (yz * xx - xz * xy) / D; n = unit(n.map((v, i) => v - u * x[i] - w * y[i])); d = dot(n, mid);
   }
@@ -37,8 +87,25 @@ export function settle(m: Motion, side: { w: number; h: number }[]): { cams: (Ca
   return { cams, room: { halfW: wide, halfD: wide, height: Math.max(80, h * f + half * 0.95) } };
 }
 
+/** How a photo must be brightened to match the others: per colour, and changing smoothly over the photo. All as logarithms. */
+export interface Light { c: number[]; p: number[]; lo: number; hi: number }
+const EVEN = (): Light => ({ c: [0, 0, 0], p: [0, 0, 0, 0, 0], lo: 0, hi: 0 });
+const tone = ({ p, lo, hi }: Light, x: number, y: number) => Math.max(lo, Math.min(hi, p[0] * x + p[1] * y + p[2] * x * x + p[3] * x * y + p[4] * y * y));
+/** Fit the light of one photo to the wanted changes at a number of places; odd places, such as the object, are ignored. */
+function fit(l: { x: number; y: number; r: number[] }[]): Light {
+  const w = l.map(() => 1), s = [0, 0, 0, 0, 0, 0], base = (x: number, y: number) => [1, x, y, x * x, x * y, y * y], g = l.map((o) => (o.r[0] + o.r[1] + o.r[2]) / 3);
+  for (let round = 0; round < 6; round++) {
+    const A = new Float64Array(36), b = new Float64Array(6); l.forEach((o, k) => { const e = base(o.x, o.y); for (let i = 0; i < 6; i++) { b[i] += w[k] * e[i] * g[k]; for (let j = 0; j < 6; j++) A[i * 6 + j] += w[k] * e[i] * e[j]; } }); for (let i = 0; i < 6; i++) A[i * 7] += i ? 0.02 * l.length * (i > 2 ? 0.1 : 0.03) : 1e-6;
+    const x = cholesky(A, b, 6); if (!x) break; for (let i = 0; i < 6; i++) s[i] = x[i]; l.forEach((o, k) => { const e = base(o.x, o.y).reduce((t, v, i) => t + v * s[i], 0) - g[k]; w[k] = 1 / (1 + (e / 0.08) ** 2); });
+  }
+  const p = s.slice(1), raw = { c: [0, 0, 0], p, lo: -9, hi: 9 }, v = l.map((o) => tone(raw, o.x, o.y)).sort((a, b) => a - b), lo = v[Math.floor(v.length * 0.02)], hi = v[Math.floor(v.length * 0.98)], out: Light = { c: [0, 0, 0], p, lo, hi };
+  out.c = [0, 1, 2].map((c) => { const d = l.map((o) => o.r[c] - tone(out, o.x, o.y)).sort((a, b) => a - b); return d[d.length >> 1]; }); return out;
+}
+/** The brightening for every pixel. */
+function field(g: Light, w: number, h: number): Float32Array { const o = new Float32Array(w * h), G = 8; for (let y = 0; y < h; y += G) for (let x = 0; x < w; x += G) { const v = Math.exp(tone(g, (x + G / 2) / w - 0.5, (y + G / 2) / h - 0.5)); for (let b = y; b < Math.min(h, y + G); b++) o.fill(v, b * w + x, b * w + Math.min(w, x + G)); } return o; }
+
 /** The empty table as all photos together remember it. `sure` is 0 where nobody ever saw the bare table. */
-export interface Table { n: number; cell: number; rgb: Uint8ClampedArray; sure: Uint8Array; gain: number[][] }
+export interface Table { n: number; cell: number; rgb: Uint8ClampedArray; sure: Uint8Array; gain: Light[] }
 interface Shot { photo: Pixels; cam: Camera; /** Where the object was found so far. */ mask?: Uint8Array | null }
 const REACH = 400, CELL = 1;
 /** Colour alone never proves that a pixel is not the object: such scores start here. */
@@ -47,10 +114,10 @@ const WEAK = 52;
 const UNDER = -2;
 
 export function clearTable(shots: Shot[], room: Room): Table {
-  const n = Math.ceil((2 * REACH) / CELL), rgb = new Uint8ClampedArray(n * n * 3), sure = new Uint8Array(n * n), N = shots.length, C = shots.map((s) => centre(s.cam)), gain = shots.map(() => [1, 1, 1]);
+  const n = Math.ceil((2 * REACH) / CELL), rgb = new Uint8ClampedArray(n * n * 3), sure = new Uint8Array(n * n), N = shots.length, C = shots.map((s) => centre(s.cam)), gain = shots.map(EVEN); let paint: Float32Array[] | null = null;
   const look = (s: Shot, q: number, x: number, z: number, o: Float32Array, at: number): boolean => {
     const dx = x - C[q][0], dz = z - C[q][2]; if (C[q][1] < 0.1 * Math.hypot(dx, dz)) return false; const [u, v, d] = project(s.cam, x, 0, z), a = Math.floor(u), b = Math.floor(v), { w, h, data } = s.photo; if (d < 1 || a < 1 || b < 1 || a >= w - 1 || b >= h - 1) return false;
-    const i = a + b * w; if (s.mask && (s.mask[i] || s.mask[i - 1] || s.mask[i + 1] || s.mask[i - w] || s.mask[i + w])) return false; for (let c = 0; c < 3; c++) o[at + c] = data[i * 4 + c] * gain[q][c]; return true;
+    const i = a + b * w; if (s.mask && (s.mask[i] || s.mask[i - 1] || s.mask[i + 1] || s.mask[i - w] || s.mask[i + w])) return false; const l = paint ? paint[q][i] : 1; for (let c = 0; c < 3; c++) o[at + c] = data[i * 4 + c] * (paint ? l * Math.exp(gain[q].c[c]) : 1); return true;
   };
   const got = new Float32Array(N * 3), who = new Int32Array(N);
   const settleCell = (x: number, z: number, out: number[]): number => {
@@ -59,13 +126,16 @@ export function clearTable(shots: Shot[], room: Room): Table {
     if (best < Math.max(2, k * 0.34)) return 0; let c = 0; const a = [got[at * 3], got[at * 3 + 1], got[at * 3 + 2]]; out[0] = out[1] = out[2] = 0;
     for (let j = 0; j < k; j++) if (Math.abs(a[0] - got[j * 3]) + Math.abs(a[1] - got[j * 3 + 1]) + Math.abs(a[2] - got[j * 3 + 2]) < 66) { for (let e = 0; e < 3; e++) out[e] += got[j * 3 + e]; c++; } for (let e = 0; e < 3; e++) out[e] /= c; return Math.min(255, Math.round((best / k) * 255));
   };
-  // Photos differ in exposure: compare them on a coarse table first.
-  const mean = [0, 0, 0];
-  for (let round = 0; round < 2; round++) {
-    const ratio: number[][][] = shots.map(() => [[], [], []]);
-    for (let z = -REACH * 0.7; z < REACH * 0.7; z += 13) for (let x = -REACH * 0.7; x < REACH * 0.7; x += 13) { if (!settleCell(x, z, mean)) continue; const m = mean.slice(); shots.forEach((s, q) => { if (look(s, q, x, z, got, 0)) for (let c = 0; c < 3; c++) if (got[c] > 12 && got[c] < 246) ratio[q][c].push(m[c] / got[c]); }); }
-    ratio.forEach((r, q) => r.forEach((l, c) => { if (l.length > 20) { l.sort((a, b) => a - b); gain[q][c] = Math.max(0.5, Math.min(2, gain[q][c] * l[l.length >> 1])); } }));
+  // Photos differ in exposure, and a lamp on the phone lights every photo differently: compare them on a coarse table first.
+  const mean = [0, 0, 0], places: { q: number; x: number; y: number; c: number[] }[][] = [];
+  for (let z = -REACH * 0.8; z < REACH * 0.8; z += 14) for (let x = -REACH * 0.8; x < REACH * 0.8; x += 14) { const l: (typeof places)[0] = []; shots.forEach((s, q) => { if (!look(s, q, x, z, got, 0) || Math.min(got[0], got[1], got[2]) < 6 || Math.max(got[0], got[1], got[2]) > 247) return; const [u, v] = project(s.cam, x, 0, z); l.push({ q, x: u / s.photo.w - 0.5, y: v / s.photo.h - 0.5, c: [Math.log(got[0]), Math.log(got[1]), Math.log(got[2])] }); }); if (l.length > 2) places.push(l); }
+  const mid = (l: number[]) => { l.sort((p, q) => p - q); return l[l.length >> 1]; };
+  for (let round = 0; round < 5; round++) {
+    const own: { x: number; y: number; r: number[] }[][] = shots.map(() => []);
+    for (const l of places) { const m = [0, 1, 2].map((c) => mid(l.map((o) => o.c[c] + tone(gain[o.q], o.x, o.y) + gain[o.q].c[c]))); for (const o of l) own[o.q].push({ x: o.x, y: o.y, r: m.map((v, c) => v - o.c[c]) }); }
+    own.forEach((l, q) => { if (l.length < 20) return; gain[q] = fit(l); });
   }
+  paint = gain.map((g, q) => field(g, shots[q].photo.w, shots[q].photo.h));
   for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) { const q = i + j * n; sure[q] = settleCell((i + 0.5) * CELL - REACH, (j + 0.5) * CELL - REACH, mean); if (sure[q]) { rgb[q * 3] = mean[0]; rgb[q * 3 + 1] = mean[1]; rgb[q * 3 + 2] = mean[2]; } }
   // Under the object every photo sees the object: a colour the open table never has is not table.
   const usual = new Float32Array(4096), key = (q: number) => ((rgb[q * 3] >> 4) << 8) | ((rgb[q * 3 + 1] >> 4) << 4) | (rgb[q * 3 + 2] >> 4); let all = 0;
@@ -78,12 +148,12 @@ function soften(a: Float32Array): Float32Array { for (const st of [1, 16, 256]) 
 
 /** How much each pixel looks like the object, 0 to 255, by comparing with the empty table and with typical colours. */
 export function standsOut(p: Pixels, cam: Camera, table: Table, q: number, room: Room, known?: Uint8Array | null): Uint8Array {
-  const { w, h, data } = p, N = w * h, out = new Uint8Array(N), reach = reachable(cam, w, h, room), C = centre(cam), g = table.gain[q], diff = new Int16Array(N).fill(-1), { n, cell, rgb, sure } = table;
+  const { w, h, data } = p, N = w * h, out = new Uint8Array(N), reach = reachable(cam, w, h, room), C = centre(cam), g = table.gain[q].c.map(Math.exp), light = field(table.gain[q], w, h), diff = new Int16Array(N).fill(-1), { n, cell, rgb, sure } = table;
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
     const i = x + y * w; if (known && !reach[i]) continue; const d = ray(cam, x + 0.5, y + 0.5); if (d[1] >= -1e-6) continue; const s = -C[1] / d[1], a = Math.floor((C[0] + d[0] * s + REACH) / cell), b = Math.floor((C[2] + d[2] * s + REACH) / cell); if (a < 3 || b < 3 || a >= n - 3 || b >= n - 3) continue; if (!sure[a + b * n]) { diff[i] = UNDER; continue; }
     // Seen at a low angle one pixel covers many cells; accept any shade found close by.
     const len = Math.hypot(d[0], d[1], d[2]), r = Math.min(3, Math.max(1, Math.round((len * s * len) / -d[1] / cam.f / cell / 2))); let e = 0;
-    for (let c = 0; c < 3; c++) { let lo = 255, hi = 0; for (let v = -r; v <= r; v++) for (let u = -r; u <= r; u++) { const k = a + u + (b + v) * n; if (!sure[k]) continue; const z = rgb[k * 3 + c]; if (z < lo) lo = z; if (z > hi) hi = z; } const v = data[i * 4 + c] * g[c], m = v < lo * 0.9 ? lo * 0.9 - v : v > hi * 1.06 ? v - hi * 1.06 : 0; e += m * m; }
+    for (let c = 0; c < 3; c++) { let lo = 255, hi = 0; for (let v = -r; v <= r; v++) for (let u = -r; u <= r; u++) { const k = a + u + (b + v) * n; if (!sure[k]) continue; const z = rgb[k * 3 + c]; if (z < lo) lo = z; if (z > hi) hi = z; } const v = data[i * 4 + c] * g[c] * light[i], m = v < lo * 0.9 ? lo * 0.9 - v : v > hi * 1.06 ? v - hi * 1.06 : 0; e += m * m; }
     diff[i] = Math.min(255, Math.max(0, (Math.sqrt(e) - 8) * 6));
   }
   const fore = new Float32Array(4096), back = new Float32Array(4096), key = (i: number) => ((data[i * 4] >> 4) << 8) | ((data[i * 4 + 1] >> 4) << 4) | (data[i * 4 + 2] >> 4); let nf = 1, nb = 1;
@@ -111,10 +181,10 @@ function cover({ cam, photo: { w, h } }: Shot, { p, s }: { p: number[][]; s: num
   const m = new Uint8Array(w * h); for (const [x, y, z] of p) { const [u, v, d] = project(cam, x, y, z); if (d < 1) continue; const r = (cam.f * s * (0.5 + more)) / d; for (let b = Math.max(0, Math.floor(v - r)); b <= Math.min(h - 1, v + r); b++) m.fill(1, b * w + Math.max(0, Math.floor(u - r)), b * w + Math.max(0, Math.min(w, Math.ceil(u + r)))); } return m;
 }
 
-export interface Apart { cams: Camera[]; room: Room; likes: Uint8Array[]; gain: number[][] }
+export interface Apart { cams: Camera[]; room: Room; likes: Uint8Array[]; gain: Light[] }
 /** Tell the object from its surroundings in all photos together. */
 export function takeApart(photos: Pixels[], cams: Camera[], room: Room, progress: (f: number) => void = () => {}): Apart | null {
-  const half = photos.map((p) => shrink(p, Math.round(Math.max(p.w, p.h) / 2))); let shots: Shot[] = half.map((photo, i) => ({ photo, cam: resized(cams[i], photo.w / photos[i].w) })), likes: Uint8Array[] = [], gain: number[][] = [];
+  const half = photos.map((p) => shrink(p, Math.round(Math.max(p.w, p.h) / 2))); let shots: Shot[] = half.map((photo, i) => ({ photo, cam: resized(cams[i], photo.w / photos[i].w) })), likes: Uint8Array[] = [], gain: Light[] = [];
   for (let round = 0; round < 3; round++) {
     const table = clearTable(shots, room); gain = table.gain;
     likes = shots.map((s, q) => { progress((round + (q + 1) / shots.length) / 3); return standsOut(s.photo, s.cam, table, q, room, s.mask); });
@@ -131,4 +201,4 @@ export function takeApart(photos: Pixels[], cams: Camera[], room: Room, progress
   return { cams: shots.map((s) => s.cam), room, likes, gain };
 }
 /** The photo with its exposure evened out. */
-export function evened(p: Pixels, gain: number[]): Pixels { const o = new Uint8ClampedArray(p.data.length); for (let i = 0; i < o.length; i += 4) { for (let c = 0; c < 3; c++) o[i + c] = p.data[i + c] * gain[c]; o[i + 3] = 255; } return { w: p.w, h: p.h, data: o }; }
+export function evened(p: Pixels, gain: Light): Pixels { const o = new Uint8ClampedArray(p.data.length), l = field(gain, p.w, p.h), g = gain.c.map(Math.exp); for (let i = 0; i < o.length; i += 4) { for (let c = 0; c < 3; c++) o[i + c] = p.data[i + c] * g[c] * l[i >> 2]; o[i + 3] = 255; } return { w: p.w, h: p.h, data: o }; }

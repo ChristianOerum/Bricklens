@@ -176,6 +176,29 @@ class World {
   clean(slack: number) {
     this.tracks.forEach((t, k) => { const p = this.pts[k]; if (!p) return; const keep = t.filter(([c, f]) => !this.cams[c] || this.off(this.cams[c]!, p, this.uv(c, f)) < slack); if (keep.length !== t.length) this.tracks[k] = keep; const see = keep.filter(([c]) => this.cams[c]).map(([c]) => unit(centre(this.cams[c]!).map((v, i) => v - p[i]))); let w = 1; for (const a of see) for (const b of see) w = Math.min(w, dot(a, b)); if (see.length < 2 || w > Math.cos(0.02)) this.pts[k] = null; });
   }
+  /** For a recording: where a frame should be, judging by the frames before and after it. */
+  between(i: number, skip: Set<number>): { C: V3; R: number[] } | null {
+    const side = (d: number) => { for (let j = i + d, n = 0; j >= 0 && j < this.cams.length && n < 6; j += d, n++) if (this.cams[j] && !skip.has(j)) return j; return -1; }, a = side(-1), b = side(1); if (a < 0 || b < 0) return null;
+    const A = this.cams[a]!, B = this.cams[b]!, f = (i - a) / (b - a), CA = centre(A), CB = centre(B), z = unit([6, 7, 8].map((k) => A.R[k] * (1 - f) + B.R[k] * f)), y0 = [3, 4, 5].map((k) => A.R[k] * (1 - f) + B.R[k] * f), x = unit(cross(y0, z));
+    return { C: CA.map((v, k) => v * (1 - f) + CB[k] * f), R: [...x, ...cross(z, x), ...z] };
+  }
+  /** Frames of a recording that jump away from the path of the others, worst first. */
+  odd(): number[] {
+    const skip = new Set<number>(), on = this.cams.flatMap((c, i) => (c ? [i] : [])); if (on.length < 12) return [];
+    const mid = [0, 1, 2].map((a) => on.reduce((s, i) => s + centre(this.cams[i]!)[a], 0) / on.length), size = on.map((i) => Math.hypot(...centre(this.cams[i]!).map((v, a) => v - mid[a]))).sort((a, b) => a - b)[on.length >> 1];
+    for (;;) {
+      const off = on.filter((i) => !skip.has(i)).flatMap((i) => { const e = this.between(i, skip); return e ? [{ i, d: Math.hypot(...centre(this.cams[i]!).map((v, a) => v - e.C[a])) }] : []; }).sort((a, b) => b.d - a.d); if (!off.length || skip.size > on.length * 0.3) break;
+      if (off[0].d < Math.max(size * 0.035, off[off.length >> 1].d * 3.5)) break; skip.add(off[0].i);
+    }
+    // The first and last frames have a neighbour on one side only: continue the path from there, and allow for its bend.
+    for (const d of [1, -1]) { const good = (d > 0 ? on : [...on].reverse()).filter((i) => !skip.has(i)); while (good.length > 6) { const [a, b, c] = good.slice(0, 3).map((i) => centre(this.cams[i]!)), f = (good[1] - good[0]) / (good[2] - good[1]); if (Math.abs(f) > 3 || Math.hypot(...a.map((v, k) => v - b[k] - (b[k] - c[k]) * f)) < size * 0.07 * Math.max(1, Math.abs(f))) break; skip.add(good.shift()!); } }
+    return [...skip];
+  }
+  /** Put such frames back on the path and let them settle again; leave out those that will not. */
+  smooth() {
+    const bad = this.odd(); if (!bad.length) return; const skip = new Set(bad), aim = new Map(bad.map((i) => [i, this.between(i, skip)])); for (const i of bad) this.cams[i] = null; this.fill(3); this.adjust(6); this.clean(3);
+    for (const [i, e] of aim) { const p = this.between(i, skip) ?? e; if (p) this.cams[i] = this.camera(i, p.R, turn(p.R, p.C).map((v) => -v)); } this.adjust(10, 3); for (const i of this.odd()) this.cams[i] = null; this.adjust(5);
+  }
   /** Improve all cameras, lenses and points together. */
   adjust(rounds: number, soft = 1.5): number {
     const on = this.cams.map((c, i) => (c ? i : -1)).filter((i) => i >= 0), at = new Map(on.map((i, m) => [i, m])), G = this.groups * 2, n = G + on.length * 6, use: { k: number; s: [number, number, number, number][] }[] = [];
@@ -236,11 +259,13 @@ class World {
 }
 
 /** Recover where every photo was taken from what the photos have in common. */
-export function solveMotion(frames: Frame[], progress: (f: number) => void = () => {}): Motion {
+/** `film`: the photos are frames of one recording, so each one overlaps with the next. */
+export function solveMotion(frames: Frame[], progress: (f: number) => void = () => {}, film = false): Motion {
   const N = frames.length, names = [...new Set(frames.map((f) => f.group))], group = frames.map((f) => names.indexOf(f.group)), rnd = dice(3);
   // Compare all pairs quickly, then the promising ones in full.
   const near: { i: number; j: number; c: number }[] = []; for (let i = 0; i < N; i++) for (let j = i + 1; j < N; j++) near.push({ i, j, c: match(frames[i].feats, frames[j].feats, 450, 0.85).length / 2 });
-  progress(0.1); const want = new Set<string>(); for (let i = 0; i < N; i++) near.filter((p) => p.i === i || p.j === i).sort((a, b) => b.c - a.c).slice(0, 10).forEach((p) => want.add(`${p.i},${p.j}`));
+  progress(0.1); const want = new Set<string>(); for (let i = 0; i < N; i++) near.filter((p) => p.i === i || p.j === i).sort((a, b) => b.c - a.c).slice(0, film ? 7 : 10).forEach((p) => want.add(`${p.i},${p.j}`));
+  if (film) for (let i = 0; i < N; i++) for (let j = i + 1; j < Math.min(N, i + 5); j++) want.add(`${i},${j}`);
   const pairs = near.filter((p) => want.has(`${p.i},${p.j}`)).map((p) => ({ ...p, m: match(frames[p.i].feats, frames[p.j].feats) }));
   progress(0.35);
   const tryWith = (guess: number, notes = true): Motion => {
@@ -267,11 +292,12 @@ export function solveMotion(frames: Frame[], progress: (f: number) => void = () 
         const have = w.cams.filter(Boolean).length; w.fill(4); if (have < 7 || have % 3 === 0) { w.adjust(4); w.clean(5); } progress(0.4 + (0.45 * have) / N);
       }
       w.adjust(8); w.clean(4); for (let i = 0; i < N; i++) if (!w.cams[i] && w.cams.filter(Boolean).length > N * 0.4) w.rescue(i, 8);
-      let error = 0; for (const [s, reach] of [[3.5, 14], [2.5, 6], [2, 4]]) { w.gather(reach); w.fill(s); error = w.adjust(8, 1); w.clean(s); } error = w.adjust(10, 1);
+      if (film) w.smooth();
+      let error = 0; for (const [s, reach] of [[3.5, 14], [2.5, 6], [2, 4]]) { w.gather(reach); w.fill(s); error = w.adjust(8, 1); w.clean(s); } error = w.adjust(10, 1); if (film) { const out = w.odd(); for (const i of out) w.cams[i] = null; if (out.length) error = w.adjust(6, 1); }
       const spots = w.tracks.flatMap((t, k) => (w.pts[k] ? [{ p: w.pts[k]!, seen: t.filter(([c]) => w.cams[c]) }] : []));
       // A photo that hangs on to the rest by a thread is more likely wrong than right.
       const cams = w.cams.map((c, i) => (c && spots.reduce((n, s) => n + (s.seen.some(([q]) => q === i) ? 1 : 0), 0) >= 15 ? c : null)), m = { cams, spots, error };
-      if (worth(m) > worth(best)) best = m; if (cams.every(Boolean) && error < 1.2) break;
+      if (worth(m) > worth(best)) best = m; if ((film ? cams.filter(Boolean).length >= N * 0.93 : cams.every(Boolean)) && error < 1.2) break;
     }
     return best;
   };

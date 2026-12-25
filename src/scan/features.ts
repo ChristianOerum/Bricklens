@@ -3,7 +3,7 @@ import { toGrey, type Pixels } from './detect.ts';
 /** Distinctive spots of one photo. `desc` describes the surroundings (128 numbers each), `bits` is a short summary for fast comparing. */
 export interface Features { n: number; x: Float32Array; y: Float32Array; size: Float32Array; desc: Uint8Array; bits: Int32Array }
 
-const S = 3, SIGMA = 1.6, PEAK = 1.6, EDGE = 10;
+const S = 3, SIGMA = 1.6, PEAK = 0.9, EDGE = 10;
 
 function blur(a: Float32Array, w: number, h: number, s: number): Float32Array {
   const r = Math.max(1, Math.ceil(s * 3)), k = new Float32Array(r + 1), t = new Float32Array(a.length), o = new Float32Array(a.length); let sum = 0;
@@ -21,9 +21,11 @@ function blur(a: Float32Array, w: number, h: number, s: number): Float32Array {
   return o;
 }
 
+/** Compare shades by ratio instead of difference, so details in dim corners count as much as those in bright light. */
+const even = (g: Float32Array) => { for (let i = 0; i < g.length; i++) g[i] = 128 * Math.log(g[i] + 10); return g; };
 /** Find spots that can be recognised again from another place (difference-of-Gaussian peaks with gradient histograms). */
 export function features(p: Pixels, max = 1500): Features {
-  let img = blur(toGrey(p), p.w, p.h, Math.sqrt(SIGMA ** 2 - 0.25)), w = p.w, h = p.h, step = 1;
+  let img = blur(even(toGrey(p)), p.w, p.h, Math.sqrt(SIGMA ** 2 - 0.25)), w = p.w, h = p.h, step = 1;
   const spots: { x: number; y: number; s: number; v: number; g: Float32Array; w: number; h: number; step: number }[] = [];
   while (Math.min(w, h) >= 32) {
     const g = [img]; for (let i = 1; i < S + 3; i++) { const a = SIGMA * 2 ** ((i - 1) / S); g.push(blur(g[i - 1], w, h, a * Math.sqrt(2 ** (2 / S) - 1))); }
