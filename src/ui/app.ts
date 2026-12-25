@@ -61,7 +61,7 @@ export class App {
         h('h1', {}, 'Turn any object into a brick build'),
         h('p', { class: 'lead' }, 'Open a 3D model or scan something with your camera. You get a brick version in matching colours, a parts list and layer-by-layer instructions.'),
         h('div', { class: 'ways' }, way('main', 'open', 'Open a 3D model', 'GLB, OBJ, STL, PLY, 3MF or a saved project', () => pick.click()),
-          way('', 'camera', 'Scan an object', 'Walk around it with your phone camera', () => this.scan())),
+          way('', 'film', 'Scan with video', 'Film an object with your phone, or use photos', () => this.scan())),
         resume), show),
       h('section', { class: 'samples' }, h('h2', {}, 'Or try an example'),
         h('div', { class: 'sample-row' }, ...SAMPLES.map((s) => h('button', { class: 'sample', onclick: (e: Event) => this.example(s, e.currentTarget as HTMLElement) }, h('img', { src: `./samples/${s.id}.webp`, alt: '', width: 440, height: 360 }), h('span', {}, s.name, icon('right')))))),

@@ -80,7 +80,7 @@ export class ScanScreen {
     return [
       h('h2', {}, 'How do you want to scan?'),
       h('div', { class: 'scan-ways', role: 'group', 'aria-label': 'Way to scan' },
-        card('film', 'film', 'Record it', 'Recommended. Walk around the object with your phone. Nothing to print.'),
+        card('film', 'film', 'Record a video', 'Recommended. Film while you walk around the object, or choose a video you have.'),
         card('free', 'camera', 'Separate photos', 'Take or choose 25 to 40 photos yourself.'),
         card('sheet', 'mark', 'With a marker sheet', 'For small objects. Print one page and put the object on it.'),
         card('app', 'open', 'From another app', 'Open a 3D scan made with a phone scan app.')),
