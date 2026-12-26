@@ -8,7 +8,7 @@ export default defineConfig({
   plugins: [VitePWA({
     registerType: 'prompt',
     includeAssets: ['icon.svg', 'icon-192.png', 'samples/*.webp', 'draco/*'],
-    workbox: { globPatterns: ['**/*.{js,css,html,woff2,webp,svg,png,wasm,json}'], maximumFileSizeToCacheInBytes: 4e6, clientsClaim: true },
+    workbox: { globPatterns: ['**/*.{js,css,html,woff2,webp,svg,png,wasm,json}'], globIgnores: ['newest.js'], importScripts: ['newest.js'], maximumFileSizeToCacheInBytes: 4e6, clientsClaim: true },
     manifest: {
       name: 'Bricklens', short_name: 'Bricklens', description: 'Turn 3D models and photos into brick builds with instructions.',
       theme_color: '#0E4038', background_color: '#0E4038', display: 'standalone', start_url: './', scope: './',

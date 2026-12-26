@@ -10,9 +10,13 @@ import { dialog, h, icon, toast } from './dom.ts';
 let update: (() => void) | null = null;
 const untouched = () => !!document.querySelector('.start') && !document.querySelector('dialog') && !navigator.userActivation?.hasBeenActive;
 
-/** On the start page, say that a new version is waiting. Elsewhere it is used when the user comes back here. */
+/** Whether this page already is the newest version, and only the saved copy is behind. The added number keeps the saved copy from answering. */
+async function newest() {
+  try { return (await (await fetch(`./?now=${Date.now()}`, { cache: 'no-store' })).text()).includes(new URL(document.querySelector<HTMLScriptElement>('script[type=module][src]')!.src).pathname.split('/').pop()!); } catch { return false; }
+}
+/** Where nothing can be lost yet, say that a new version is waiting. Elsewhere it is used when the user comes back to the start page. */
 function offer() {
-  const page = document.querySelector('.start'); if (!page || page.querySelector('.renew')) return;
+  const page = document.querySelector('.start') ?? document.querySelector('.scan-first')?.parentElement; if (!page || page.querySelector('.renew')) return;
   page.append(h('div', { class: 'renew', role: 'status' }, h('span', {}, 'A new version is ready'), h('button', { class: 'btn', onclick: () => update?.() }, icon('turn'), 'Update')));
 }
 
@@ -21,7 +25,7 @@ export function useUpdate() { update?.(); }
 
 export function keepFresh() {
   // The saved copy of the old version stays in use until we say so, so open pages keep working.
-  const apply = registerSW({ immediate: true, onNeedRefresh: () => { update = () => { navigator.serviceWorker.addEventListener('controllerchange', () => location.reload(), { once: true }); void apply(true); }; if (untouched()) update(); else offer(); }, onRegisteredSW: (_, r) => {
+  const apply = registerSW({ immediate: true, onNeedRefresh: () => { update = () => { navigator.serviceWorker.addEventListener('controllerchange', () => location.reload(), { once: true }); void apply(true); }; if (untouched()) update(); else void newest().then((yes) => { if (!yes) offer(); }); }, onRegisteredSW: (_, r) => {
     // A page can stay open for days: look for a new version when the user comes back to it.
     let last = Date.now(); if (r) document.addEventListener('visibilitychange', () => { if (document.hidden || r.waiting || Date.now() - last < 60000) return; last = Date.now(); r.update().catch(() => {}); });
   }, onRegisterError: (e) => console.warn('Offline use is not available.', e) });
