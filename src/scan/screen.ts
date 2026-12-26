@@ -7,7 +7,8 @@ import type { Pixels } from './pixels.ts';
 import { Missing } from '../lib.ts';
 import { neverStarted, report } from '../ui/fresh.ts';
 import { Picker, facing, type Peek } from './film.ts';
-import { MIN_FILM, SMALL, type Read, type Step, type Traced } from './pipeline.ts';
+import { Cutter } from './cutter.ts';
+import { MIN_FILM, SMALL, type Ask, type Read, type Step, type Traced } from './pipeline.ts';
 import { ACCEPT } from '../import/load.ts';
 import type { ScanJob } from './worker.ts';
 
@@ -28,7 +29,7 @@ type Photo = { id: number; blob: Blob; pic: HTMLCanvasElement; at: Spot | null; 
 type Helper = { run: (px: Pixels) => Promise<Read>; end: () => void };
 /** What happens after recording, with its usual share of the time. */
 const STEPS: Record<Step | 'pick' | 'read', [string, number]> = {
-  pick: ['Choosing sharp pictures', 60], read: ['Finding details to follow', 12], compare: ['Comparing the pictures', 18], place: ['Working out where you stood', 60], apart: ['Separating the object from the table', 14], trace: ['Tracing its outline', 6],
+  pick: ['Choosing sharp pictures', 60], read: ['Finding details to follow', 12], compare: ['Comparing the pictures', 18], place: ['Working out where you stood', 60], apart: ['Separating the object from the table', 60], trace: ['Tracing its outline', 6],
   carve: ['Carving the shape', 5], colour: ['Adding the colours', 5],
 };
 type Doing = keyof typeof STEPS;
@@ -58,7 +59,7 @@ export class ScanScreen {
   private ask<T>(job: Send, transfer: Transferable[] = []): Promise<T> {
     const n = ++this.n; return new Promise<T>((ok, no) => { this.waiting.set(n, { ok: ok as (v: never) => void, no }); this.worker.postMessage({ ...job, n }, transfer); });
   }
-  private close() { this.closed = true; this.dismiss(); this.stopCamera(); this.stayAwake(false); this.worker.terminate(); }
+  private close() { this.closed = true; this.dismiss(); this.cutter.close(); this.stopCamera(); this.stayAwake(false); this.worker.terminate(); }
   private leave() {
     if (this.photos.length < 3) { this.close(); this.back(); return; }
     const d = dialog('Leave the scan?', [h('p', {}, `Your ${this.photos.length} pictures are only kept while this page is open.`),
@@ -175,6 +176,7 @@ export class ScanScreen {
     if (this.photos.length >= FULL) { const drop = new Set(this.photos.filter((_, i) => i % 2)); this.photos = this.photos.filter((q) => !drop.has(q)); this.waitingFrames = this.waitingFrames.filter((q) => !drop.has(q)); for (const q of drop) this.ask({ type: 'remove', id: q.id }).catch(() => {}); return true; }
     return false;
   }
+  private cutter = new Cutter();
   private helpers: Helper[] = [];
   /** Leave one processor core for the camera and the screen. */
   private hire() {
@@ -204,7 +206,7 @@ export class ScanScreen {
 
   /** Go through a video that was filmed earlier. */
   private async watch(file: File) {
-    this.begin(['pick', 'read', ...TRACE]); const url = URL.createObjectURL(file), v = h('video', { muted: true, playsInline: true, preload: 'auto' }), small = h('canvas'), held = h('canvas'), picker = new Picker();
+    Cutter.fetch(); this.begin(['pick', 'read', ...TRACE]); const url = URL.createObjectURL(file), v = h('video', { muted: true, playsInline: true, preload: 'auto' }), small = h('canvas'), held = h('canvas'), picker = new Picker();
     const soon = (name: string, ms: number) => new Promise<void>((ok, no) => { const t = setTimeout(() => no(new Error('slow')), ms); v.addEventListener(name, () => { clearTimeout(t); ok(); }, { once: true }); v.addEventListener('error', () => { clearTimeout(t); no(new Error('unreadable')); }, { once: true }); });
     const to = async (t: number) => { const s = soon('seeked', 8000); v.currentTime = t; await s; };
     try {
@@ -227,7 +229,7 @@ export class ScanScreen {
     try { this.stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30 } } }); }
     catch { toast('The camera could not be opened. Allow camera access for this site, or choose a video instead.', true); return; }
     if (this.closed || this.stage !== 'photos') { this.stopCamera(); return; }
-    const mine = this.stream, track = mine.getVideoTracks()[0], video = h('video', { autoplay: true, muted: true, playsInline: true }), say = h('p', { class: 'cam-say', 'aria-live': 'polite' }, 'Point the camera at the object, then press record'), clock = h('span', { class: 'cam-time' }, 'Ready'), small = h('canvas'), held = h('canvas'), picker = new Picker();
+    Cutter.fetch(); const mine = this.stream, track = mine.getVideoTracks()[0], video = h('video', { autoplay: true, muted: true, playsInline: true }), say = h('p', { class: 'cam-say', 'aria-live': 'polite' }, 'Point the camera at the object, then press record'), clock = h('span', { class: 'cam-time' }, 'Ready'), small = h('canvas'), held = h('canvas'), picker = new Picker();
     const feel = (e: DeviceOrientationEvent) => { if (e.alpha === null || e.beta === null || e.gamma === null) return; turn = facing(e.alpha, e.beta, e.gamma); }; addEventListener('deviceorientation', feel);
     // The light: Android tells whether it can be switched; iPhones only by trying.
     const can = (track.getCapabilities?.() as { torch?: boolean } | undefined)?.torch || /iP(hone|ad)/.test(navigator.userAgent); let lit = false, on = 0;
@@ -348,10 +350,17 @@ export class ScanScreen {
   private async solve() {
     if (!this.busy) this.begin(TRACE);
     try {
-      const r = await this.ask<{ lost: number[]; around: number; traced: Traced[] }>({ type: 'solve' }); if (this.closed) return;
+      type Found = { lost: number[]; around: number; traced: Traced[] };
+      const want = await this.ask<Ask[]>({ type: 'place' }); if (this.closed) return; let r: Found | null = null;
+      // Exact outlines first. If that is not possible on this device, tell the object from the table by its colours.
+      try { const likes = await this.cutter.cut(want.map((w) => ({ ...w, blob: this.photos.find((p) => p.id === w.id)!.blob })), (n) => this.tell('apart', n / want.length, n < 0 ? 'getting the outline tool' : `${n} of ${want.length} pictures`)); if (this.closed) return; r = await this.ask<Found>({ type: 'cut', likes }, likes.map((l) => l.like.buffer)); } catch (e) { console.warn('Exact outlines are not available:', e); }
+      if (this.closed) return; r ??= await this.ask<Found>({ type: 'solve', again: true }); if (this.closed) return;
       this.take(r.traced); await this.enlarge(); if (this.closed) return; for (const p of this.photos) if (r.lost.includes(p.id)) p.bad = 'Could not be placed';
       this.solved = true; this.around = r.around; this.end(); this.go('check');
-    } catch (e) { this.end(); if (this.closed) return; this.draw(); dialog('This recording did not work', [h('p', {}, (e as Error).message)]); }
+    } catch (e) { this.end(); if (this.closed) return; this.draw(); {
+      const d = dialog('This recording did not work', [h('p', {}, (e as Error).message), h('p', {}, 'Your pictures are still here. Record more to add to them, or save them to look into what went wrong. They are only saved on this device.'),
+        h('div', { class: 'row' }, h('button', { class: 'btn', onclick: () => this.keep().catch(report) }, 'Save the pictures'), h('button', { class: 'btn primary', onclick: () => d.close() }, 'Back to recording'))]);
+    } }
   }
   /** The traced frames of a recording are shown large, so bring back their full size. */
   private async enlarge() { for (const p of this.photos) if (p.traced && p.pic.width < p.traced.w) { const b = await createImageBitmap(p.blob); p.pic = ScanScreen.scaled(b, b.width, b.height, SMALL); b.close(); } }

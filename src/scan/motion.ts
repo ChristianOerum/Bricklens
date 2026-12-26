@@ -182,16 +182,20 @@ class World {
     const A = this.cams[a]!, B = this.cams[b]!, f = (i - a) / (b - a), CA = centre(A), CB = centre(B), z = unit([6, 7, 8].map((k) => A.R[k] * (1 - f) + B.R[k] * f)), y0 = [3, 4, 5].map((k) => A.R[k] * (1 - f) + B.R[k] * f), x = unit(cross(y0, z));
     return { C: CA.map((v, k) => v * (1 - f) + CB[k] * f), R: [...x, ...cross(z, x), ...z] };
   }
-  /** Frames of a recording that jump away from the path of the others, worst first. */
+  /** How well each frame is tied to the others: the number of known points that it sees in the right place. */
+  ties(): number[] {
+    const n = this.cams.map(() => 0); this.tracks.forEach((t, k) => { const p = this.pts[k]; if (!p) return; const fit = t.filter(([c, f]) => this.cams[c] && this.off(this.cams[c]!, p, this.uv(c, f)) < 3); if (fit.length > 2) for (const [c] of fit) n[c]++; }); return n;
+  }
+  /** Frames of a recording that jump away from the path of the others, worst first. Nobody walks perfectly evenly, so well tied frames may stray much further than others. */
   odd(): number[] {
-    const skip = new Set<number>(), on = this.cams.flatMap((c, i) => (c ? [i] : [])); if (on.length < 12) return [];
+    const skip = new Set<number>(), on = this.cams.flatMap((c, i) => (c ? [i] : [])), slack = this.ties().map((n) => Math.max(1, Math.min(8, n / 12))); if (on.length < 12) return [];
     const mid = [0, 1, 2].map((a) => on.reduce((s, i) => s + centre(this.cams[i]!)[a], 0) / on.length), size = on.map((i) => Math.hypot(...centre(this.cams[i]!).map((v, a) => v - mid[a]))).sort((a, b) => a - b)[on.length >> 1];
     for (;;) {
-      const off = on.filter((i) => !skip.has(i)).flatMap((i) => { const e = this.between(i, skip); return e ? [{ i, d: Math.hypot(...centre(this.cams[i]!).map((v, a) => v - e.C[a])) }] : []; }).sort((a, b) => b.d - a.d); if (!off.length || skip.size > on.length * 0.3) break;
+      const off = on.filter((i) => !skip.has(i)).flatMap((i) => { const e = this.between(i, skip); return e ? [{ i, d: Math.hypot(...centre(this.cams[i]!).map((v, a) => v - e.C[a])) / slack[i] }] : []; }).sort((a, b) => b.d - a.d); if (!off.length || skip.size > on.length * 0.3) break;
       if (off[0].d < Math.max(size * 0.035, off[off.length >> 1].d * 3.5)) break; skip.add(off[0].i);
     }
     // The first and last frames have a neighbour on one side only: continue the path from there, and allow for its bend.
-    for (const d of [1, -1]) { const good = (d > 0 ? on : [...on].reverse()).filter((i) => !skip.has(i)); while (good.length > 6) { const [a, b, c] = good.slice(0, 3).map((i) => centre(this.cams[i]!)), f = (good[1] - good[0]) / (good[2] - good[1]); if (Math.abs(f) > 3 || Math.hypot(...a.map((v, k) => v - b[k] - (b[k] - c[k]) * f)) < size * 0.07 * Math.max(1, Math.abs(f))) break; skip.add(good.shift()!); } }
+    for (const d of [1, -1]) { const good = (d > 0 ? on : [...on].reverse()).filter((i) => !skip.has(i)); while (good.length > 6) { const [a, b, c] = good.slice(0, 3).map((i) => centre(this.cams[i]!)), f = (good[1] - good[0]) / (good[2] - good[1]); if (Math.abs(f) > 3 || Math.hypot(...a.map((v, k) => v - b[k] - (b[k] - c[k]) * f)) < size * 0.07 * slack[good[0]] * Math.max(1, Math.abs(f))) break; skip.add(good.shift()!); } }
     return [...skip];
   }
   /** Put such frames back on the path and let them settle again; leave out those that will not. */

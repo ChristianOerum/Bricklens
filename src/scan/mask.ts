@@ -18,6 +18,14 @@ export function reachable(cam: Camera, w: number, h: number, room: Room = ROOM):
   return m;
 }
 
+/** Whether the object runs out of the picture: on the left, right, top and bottom. */
+export function edges(a: Uint8Array, w: number, h: number, level = 0): boolean[] {
+  const n = [0, 0, 0, 0]; for (let y = 0; y < h; y++) { if (a[2 + y * w] > level) n[0]++; if (a[w - 3 + y * w] > level) n[1]++; } for (let x = 0; x < w; x++) { if (a[x + 2 * w] > level) n[2]++; if (a[x + (h - 3) * w] > level) n[3]++; }
+  return n.map((v) => v > 2);
+}
+/** A place outside the picture, next to a side where the object ends before the edge, cannot be part of the object. */
+export const beyond = (u: number, v: number, w: number, h: number, [l, r, t, b]: boolean[]) => (u < -4 && !l) || (u > w + 4 && !r) || (v < -4 && !t) || (v > h + 4 && !b);
+
 export interface Stroke { x: number; y: number; r: number; add: boolean }
 /** Turn the likelihood into a clean outline, then apply the user's brush. `hint` marks where other photos see the object. */
 export function outline(like: Uint8Array, w: number, h: number, level: number, strokes: Stroke[] = [], hint?: Uint8Array): Uint8Array {

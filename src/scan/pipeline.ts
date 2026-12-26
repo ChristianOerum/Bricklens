@@ -1,12 +1,12 @@
 import type { SoupMesh } from '../engine/types.ts';
 import { buildShape, expected, reach, suspects, type View } from './carve.ts';
 import { features, type Features } from './features.ts';
-import { evened, settle, takeApart, type Light } from './free.ts';
+import { evened, fitRoom, settle, takeApart, type Light } from './free.ts';
 import { outline, type Stroke } from './mask.ts';
 import { solveMotion } from './motion.ts';
 import { shrink, type Pixels } from './pixels.ts';
-import { ROOM } from './room.ts';
-import { centre, resized, type Camera } from './solve.ts';
+import { ROOM, type Room } from './room.ts';
+import { centre, project, resized, type Camera } from './solve.ts';
 
 /** Outlines are traced on a copy this many pixels wide. */
 export const SMALL = 960;
@@ -15,6 +15,10 @@ const DETAIL = 1024;
 /** Fewest frames of a recording, and how many of them are traced: more views hardly add anything. */
 export const MIN_FILM = 10;
 const TRACED = 32;
+/** With exact outlines fewer views are enough. */
+const CUT = 16;
+/** A picture to outline, with points on the object as shares of its width and height. */
+export interface Ask { id: number; points: [number, number][] }
 
 /** What one frame of a recording gives. Frames do not depend on each other, so several helpers can work on them at the same time. */
 export interface Read { w: number; h: number; feats: Features; small: Pixels }
@@ -52,17 +56,33 @@ export class ScanSet {
   remove(id: number) { this.items = this.items.filter((i) => i.id !== id); }
   clear() { this.items = []; }
 
-  /** Work out all camera positions, then trace the frames that show the object best. Returns the frames that could not be placed, and how many degrees around the object the others reach. */
-  solve(progress: Tell = () => {}): { lost: number[]; error: number; around: number } {
+  private flat: { cams: (Camera | null)[]; room: Room; mid: number; error: number } | null = null;
+  /** Work out all camera positions. Returns the pictures that show the object best, with points on it: first step of a scan with exact outlines. */
+  place(progress: Tell = () => {}): Ask[] {
     const use = this.items;
     const m = solveMotion(use.map(({ shot: { w, h }, feats }) => ({ w, h, group: 'film', feats })), progress), n = m.cams.filter(Boolean).length;
-    if (n < 6 || n < use.length * 0.5 || m.error > 2.5) throw new Error(`Only ${n} of ${use.length} pictures from the recording could be linked to each other. Walk slowly and steadily all the way around, keep some of the table and the room in view, and do not move the object. In a dim room, switch on the light.`);
+    if (n < 6 || n < Math.min(12, use.length * 0.3) || m.error > 2.5) throw new Error(`Only ${n} of ${use.length} pictures from the recording could be linked to each other. Walk slowly and steadily all the way around, keep some of the table and the room in view, and do not move the object. In a dim room, switch on the light.`);
     const flat = settle(m, use.map((i) => i.shot), use.map((i) => i.feats)); if (!flat) throw new Error('No table surface was found. Put the object on something flat, with some things around it, and keep the table in view.');
+    this.flat = { ...flat, error: m.error };
+    // From the table up through the middle: an object may have parts in different colours.
+    return spread(flat.cams, CUT).map((i) => { const c = flat.cams[i]!, { w, h } = use[i].shot; return { id: use[i].id, points: [1, 0.55, 0.2].map((k): [number, number] => { const [u, v] = project(c, 0, flat.mid * k, 0); return [u / w, v / h]; }).filter(([x, y]) => x > 0.02 && y > 0.02 && x < 0.98 && y < 0.98) }; }).filter((a) => a.points.length);
+  }
+  private told(around: number) { return { lost: this.items.filter((_, i) => !this.flat!.cams[i]).map((i) => i.id), error: this.flat!.error, around }; }
+  /** Second step: the outlines that were asked for. */
+  cut(likes: { id: number; w: number; h: number; like: Uint8Array }[], progress: Tell = () => {}): { lost: number[]; error: number; around: number } {
+    const flat = this.flat!, on = likes.flatMap((l) => { const i = this.items.findIndex((q) => q.id === l.id), it = this.items[i], cam = flat.cams[i]; return it && cam && l.w === it.small.w && l.h === it.small.h ? [{ it, like: l.like, cam: resized(cam, l.w / it.shot.w) }] : []; });
+    const part = on.length >= 6 ? fitRoom(on.map((o) => o.it.small), on.map((o) => o.cam), on.map((o) => o.like), flat.room) : null; if (!part) throw new Error('The outlines do not agree with each other.');
+    for (const i of this.items) { i.cam = null; i.like = null; i.mask = null; i.hint = undefined; } on.forEach(({ it }, k) => { it.cam = part.cams[k]; it.like = part.likes[k]; it.gain = part.gain[k]; }); this.room = part.room; this.aligned = false;
+    this.trace(this.level, progress); return this.told(reach(part.cams).around);
+  }
+  /** Work out all camera positions, then trace the frames that show the object best by colour. Returns the frames that could not be placed, and how many degrees around the object the others reach. */
+  solve(progress: Tell = () => {}, again = false): { lost: number[]; error: number; around: number } {
+    if (!again || !this.flat) this.place(progress); const use = this.items, flat = this.flat!;
     const pick = spread(flat.cams, TRACED), on = pick.map((i) => use[i]), part = takeApart(on.map((i) => i.small), pick.map((i) => resized(flat.cams[i]!, use[i].small.w / use[i].shot.w)), flat.room, (f, note) => progress('apart', f, note));
     if (!part) throw new Error('The object could not be told from its surroundings. Leave some space around it, and avoid a table in the same colours as the object.');
-    for (const i of use) { i.cam = null; i.like = null; i.mask = null; } on.forEach((i, k) => { i.cam = part.cams[k]; i.like = part.likes[k]; i.gain = part.gain[k]; }); this.room = part.room; this.aligned = false;
+    for (const i of use) { i.cam = null; i.like = null; i.mask = null; i.hint = undefined; } on.forEach((i, k) => { i.cam = part.cams[k]; i.like = part.likes[k]; i.gain = part.gain[k]; }); this.room = part.room; this.aligned = false;
     this.trace(this.level, progress);
-    return { lost: use.filter((_, i) => !flat.cams[i]).map((i) => i.id), error: m.error, around: reach(part.cams).around };
+    return this.told(reach(part.cams).around);
   }
   private placed() { return this.items.filter((i) => i.cam); }
   private views(): View[] { return this.placed().map((i) => ({ cam: i.cam!, w: i.small.w, h: i.small.h, mask: i.mask!, photo: i.small })); }

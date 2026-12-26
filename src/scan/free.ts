@@ -1,7 +1,7 @@
 import { shrink, type Pixels } from './pixels.ts';
 import type { Features } from './features.ts';
 import { reach } from './carve.ts';
-import { outline, reachable } from './mask.ts';
+import { beyond, edges, outline, reachable } from './mask.ts';
 import type { Room } from './room.ts';
 import type { Motion } from './motion.ts';
 import { centre, cholesky, project, ray, resized, type Camera } from './solve.ts';
@@ -64,7 +64,7 @@ function upwards(on: Camera[]): number[] {
   let up = tops; for (let k = 0; k < 12; k++) { const x = cholesky(A.slice(), Float64Array.from(up), 3); if (!x) return tops; up = unit([...x]); } return dot(up, tops) < 0 ? up.map((v) => -v) : up;
 }
 /** Find the table and what the photos look at, then turn everything so the table is flat at height 0. */
-export function settle(m: Motion, side: { w: number; h: number }[], feats: Features[]): { cams: (Camera | null)[]; room: Room } | null {
+export function settle(m: Motion, side: { w: number; h: number }[], feats: Features[]): { cams: (Camera | null)[]; room: Room; /** Height of the point that the pictures look at. */ mid: number } | null {
   const on = m.cams.filter((c): c is Camera => !!c), C = on.map(centre), A = new Float64Array(9), b = new Float64Array(3);
   on.forEach((c, q) => { const d = c.R.slice(6, 9); for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) { const v = (i === j ? 1 : 0) - d[i] * d[j]; A[i * 3 + j] += v; b[i] += v * C[q][j]; } });
   const look = cholesky(A, b, 3); if (!look) return null; const aim = [...look], dist = C.map((c) => Math.hypot(...c.map((v, i) => v - aim[i]))).sort((p, q) => p - q)[C.length >> 1];
@@ -81,7 +81,7 @@ export function settle(m: Motion, side: { w: number; h: number }[], feats: Featu
   if (most >= 60) flat = found.filter((f) => f.c > most * 0.5 && broad(f) >= 20).sort((p, q) => dot(q.n, aim) - q.d - (dot(p.n, aim) - p.d) || q.c - p.c)[0] ?? null;
   let on3 = P, near3 = tol; if (!flat) { const bare = sweep(m, feats, aim, sky, dist); if (bare) { flat = bare; on3 = bare.marks; near3 = dist * 0.02; }
     else { // Nothing on the table at all: it must be right under the lowest details of the object.
-      const lows = (often: number) => m.spots.filter(({ p, seen }) => seen.length >= often && Math.hypot(...p.map((v, i) => v - aim[i])) < dist * 0.35).map(({ p }) => dot(sky, p)).sort((a, b) => a - b), sure = lows(4), low = sure.length < 25 ? lows(3) : sure; if (low.length < 12) return null; flat = { n: sky, d: low[Math.floor(low.length * 0.02)] - dist * 0.01 }; on3 = [];
+      const lows = (often: number) => m.spots.filter(({ p, seen }) => seen.length >= often && Math.hypot(...p.map((v, i) => v - aim[i])) < dist * 0.35).map(({ p }) => dot(sky, p)).sort((a, b) => a - b), sure = lows(4), low = sure.length < 25 ? lows(3) : sure; flat = { n: sky, d: low.length < 12 ? dot(sky, aim) - dist * 0.15 : low[Math.floor(low.length * 0.02)] - dist * 0.01 }; on3 = [];
     } } let { n, d } = flat;
   for (let k = 0; k < 5; k++, near3 = Math.max(tol, near3 * 0.6)) {
     const near = on3.filter((v) => Math.abs(dot(n, v) - d) < near3); if (near.length < 6) break; const mid = [0, 1, 2].map((i) => near.reduce((t, v) => t + v[i], 0) / near.length), x = unit(cross(n, Math.abs(n[0]) < 0.7 ? [1, 0, 0] : [0, 1, 0])), y = cross(n, x); let xx = 1e-12, xy = 0, yy = 1e-12, xz = 0, yz = 0;
@@ -92,7 +92,7 @@ export function settle(m: Motion, side: { w: number; h: number }[], feats: Featu
   const cams = m.cams.map((c) => c && { ...c, R: [0, 1, 2].flatMap((r) => B.map((e) => dot(c.R.slice(r * 3, r * 3 + 3), e))), t: c.t.map((v, r) => f * (v + dot(c.R.slice(r * 3, r * 3 + 3), o))) });
   // Room for the object: what stays in view in a usual photo.
   const half = m.cams.flatMap((c, i) => (c ? [Math.min(side[i].w, side[i].h) / 2 / c.f] : [])).sort((p, q) => p - q)[on.length >> 1] * FAR, wide = Math.min(170, half * 0.8);
-  return { cams, room: { halfW: wide, halfD: wide, height: Math.max(80, h * f + half * 0.95) } };
+  return { cams, mid: h * f, room: { halfW: wide, halfD: wide, height: Math.max(80, h * f + half * 0.95) } };
 }
 
 /** How a photo must be brightened to match the others: per colour, and changing smoothly over the photo. All as logarithms. */
@@ -178,12 +178,12 @@ export function standsOut(p: Pixels, cam: Camera, table: Table, q: number, room:
   return out;
 }
 /** Spots that look like the object in nearly all photos, as a list of centres with the grid step. */
-function agree(shots: Shot[], likes: Uint8Array[], room: Room, loose = 0.22): { p: number[][]; s: number } {
+function agree(shots: Shot[], likes: Uint8Array[], room: Room, loose = 0.22, side?: boolean[][]): { p: number[][]; s: number } {
   const s = Math.max(room.halfW, room.halfD, room.height / 2) / 38, nx = Math.ceil((2 * room.halfW) / s), ny = Math.ceil(room.height / s), nz = Math.ceil((2 * room.halfD) / s), L = nx * nz, full = new Uint8Array(L * ny), K = 4;
   const small = shots.map(({ photo: { w, h } }, q) => { const W = Math.floor(w / K), H = Math.floor(h / K), o = new Float32Array(W * H); for (let y = 0; y < H * K; y++) for (let x = 0; x < W * K; x++) o[Math.floor(x / K) + Math.floor(y / K) * W] += likes[q][x + y * w] / (255 * K * K); return { W, H, o }; });
   for (let j = 0, i = 0; j < ny; j++) for (let k = 0; k < nz; k++) for (let e = 0; e < nx; e++, i++) {
     const x = (e + 0.5) * s - room.halfW, y = (j + 0.5) * s, z = (k + 0.5) * s - room.halfD; let seen = 0, sum = 0, bad = 0;
-    for (let q = 0; q < shots.length; q++) { const [u, v, d] = project(shots[q].cam, x, y, z), { W, H, o } = small[q], a = Math.floor(u / K), b = Math.floor(v / K); if (d < 1 || a < 0 || b < 0 || a >= W || b >= H) continue; const l = o[a + b * W]; seen++; sum += l; if (l < WEAK / 255) bad++; }
+    for (let q = 0; q < shots.length; q++) { const [u, v, d] = project(shots[q].cam, x, y, z), { W, H, o } = small[q], a = Math.floor(u / K), b = Math.floor(v / K); if (d < 1) continue; if (a < 0 || b < 0 || a >= W || b >= H) { if (side && beyond(u, v, shots[q].photo.w, shots[q].photo.h, side[q])) { seen++; bad++; } continue; } const l = o[a + b * W]; seen++; sum += l; if (l < WEAK / 255) bad++; }
     if (seen >= shots.length * 0.5 && bad <= Math.max(1, seen * loose) && sum > seen * 0.52) full[i] = 1;
   }
   // Only the biggest connected piece is the object.
@@ -200,10 +200,12 @@ export interface Apart { cams: Camera[]; room: Room; likes: Uint8Array[]; gain: 
 /** Tell the object from its surroundings in all photos together. */
 export function takeApart(photos: Pixels[], cams: Camera[], room: Room, progress: (f: number, note: string) => void = () => {}): Apart | null {
   const half = photos.map((p) => shrink(p, Math.round(Math.max(p.w, p.h) / 2))); let shots: Shot[] = half.map((photo, i) => ({ photo, cam: resized(cams[i], photo.w / photos[i].w) })), likes: Uint8Array[] = [], gain: Light[] = [];
-  for (let round = 0; round < 3; round++) {
+  for (let round = 0, grown = 0; round < 3; round++) {
     const table = clearTable(shots, room); gain = table.gain;
     likes = shots.map((s, q) => { progress([0, 0.12, 0.56][round] + ([0.12, 0.44, 0.44][round] * (q + 1)) / shots.length, `pass ${round + 1} of 3`); return standsOut(s.photo, s.cam, table, q, room, s.mask); });
-    const found = agree(shots, likes, room); if (found.p.length < 40) return null;
+    let found = agree(shots, likes, room); if (found.p.length < 40) found = agree(shots, likes, room, 0.4); if (found.p.length < 40) return null;
+    // An object that fills the view may stick out of the room it was given: search again in a bigger one.
+    if (!round && grown < 2) { const wall = found.p.filter(([x, , z]) => Math.abs(x) > room.halfW - found.s * 1.2 || Math.abs(z) > room.halfD - found.s * 1.2).length, roof = found.p.filter(([, y]) => y > room.height - found.s * 1.2).length; if (wall > 30 || roof > 30) { grown++; room = { halfW: room.halfW * 1.35, halfD: room.halfD * 1.35, height: room.height * 1.25 }; round = -1; continue; } }
     if (round === 2) { shots.forEach((s, q) => { const near = cover(s, found, 2); likes[q].forEach((_, i) => { if (!near[i]) likes[q][i] = 0; }); }); break; }
     // Move the middle of the room to the object and make the room fit it.
     const lo = [0, 1, 2].map((a) => found.p.reduce((m, v) => Math.min(m, v[a]), 1e9)), hi = [0, 1, 2].map((a) => found.p.reduce((m, v) => Math.max(m, v[a]), -1e9)), o = [(lo[0] + hi[0]) / 2, 0, (lo[2] + hi[2]) / 2], pad = found.s * 3;
@@ -214,6 +216,19 @@ export function takeApart(photos: Pixels[], cams: Camera[], room: Room, progress
     shots = shots.map((s) => ({ ...s, cam: { ...s.cam, t: s.cam.t.map((v, r) => v + s.cam.R[r * 3] * o[0] + s.cam.R[r * 3 + 2] * o[2]) } }));
   }
   return { cams: shots.map((s) => s.cam), room, likes, gain };
+}
+/** Find the object in 3D from outlines that are already known, and move the middle of the room to it. */
+export function fitRoom(photos: Pixels[], cams: Camera[], likes: Uint8Array[], room: Room): Apart | null {
+  let shots: Shot[] = photos.map((photo, i) => ({ photo, cam: cams[i] })); const side = photos.map((p, q) => edges(likes[q], p.w, p.h, 127)); room = { halfW: room.halfW * 1.5, halfD: room.halfD * 1.5, height: room.height * 1.3 }; let last = { p: [] as number[][], s: 1 };
+  for (let round = 0; round < 2; round++) {
+    let found = agree(shots, likes, room, 0.25, side); if (found.p.length < 8) found = agree(shots, likes, room, 0.4, side); if (found.p.length < 8) return null;
+    const lo = [0, 1, 2].map((a) => found.p.reduce((m, v) => Math.min(m, v[a]), 1e9)), hi = [0, 1, 2].map((a) => found.p.reduce((m, v) => Math.max(m, v[a]), -1e9)), o = [(lo[0] + hi[0]) / 2, 0, (lo[2] + hi[2]) / 2], pad = found.s * 3;
+    room = { halfW: (hi[0] - lo[0]) / 2 + pad, halfD: (hi[2] - lo[2]) / 2 + pad, height: hi[1] + pad }; shots = shots.map((s) => ({ ...s, cam: { ...s.cam, t: s.cam.t.map((v, r) => v + s.cam.R[r * 3] * o[0] + s.cam.R[r * 3 + 2] * o[2]) } })); last = { s: found.s, p: found.p.map(([x, y, z]) => [x - o[0], y, z - o[2]]) };
+  }
+  // An outline that ran over into something else is cut back to where the others see the object.
+  likes = likes.map((l, q) => { const near = cover(shots[q], last, 3); return l.map((v, i) => (near[i] ? v : 0)); });
+  const small = shots.map((s, i): Shot => { const photo = shrink(s.photo, Math.round(Math.max(s.photo.w, s.photo.h) / 2)), k = s.photo.w / photo.w, mask = new Uint8Array(photo.w * photo.h); for (let y = 0; y < photo.h; y++) for (let x = 0; x < photo.w; x++) mask[x + y * photo.w] = likes[i][Math.min(s.photo.w - 1, Math.floor(x * k)) + Math.min(s.photo.h - 1, Math.floor(y * k)) * s.photo.w] > 60 ? 1 : 0; return { photo, cam: resized(s.cam, 1 / k), mask }; });
+  return { cams: shots.map((s) => s.cam), room, likes, gain: clearTable(small, room).gain };
 }
 /** The photo with its exposure evened out. */
 export function evened(p: Pixels, gain: Light): Pixels { const o = new Uint8ClampedArray(p.data.length), l = field(gain, p.w, p.h), g = gain.c.map(Math.exp); for (let i = 0; i < o.length; i += 4) { for (let c = 0; c < 3; c++) o[i + c] = p.data[i + c] * g[c] * l[i >> 2]; o[i + 3] = 255; } return { w: p.w, h: p.h, data: o }; }

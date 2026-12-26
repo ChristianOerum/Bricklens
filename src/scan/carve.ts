@@ -1,6 +1,7 @@
 import type { SoupMesh } from '../engine/types.ts';
 import { ROOM, type Room } from './room.ts';
 import { centre, project, type Camera } from './solve.ts';
+import { beyond, edges } from './mask.ts';
 import type { Pixels } from './pixels.ts';
 
 export interface View { cam: Camera; w: number; h: number; mask: Uint8Array; photo: Pixels }
@@ -10,7 +11,7 @@ interface Volume { nx: number; ny: number; nz: number; s: number; o: number[]; f
 function carve(views: View[], lo: number[], hi: number[], s: number, progress: (f: number) => void, doubt: Uint8Array): Volume {
   const nx = Math.max(1, Math.ceil((hi[0] - lo[0]) / s)), ny = Math.max(1, Math.ceil((hi[1] - lo[1]) / s)), nz = Math.max(1, Math.ceil((hi[2] - lo[2]) / s));
   const full = new Uint8Array(nx * ny * nz);
-  const sure = views.filter((_, i) => !doubt[i]), rest = views.filter((_, i) => doubt[i]), order = [...sure, ...rest], slack = rest.length ? Math.ceil(rest.length * 0.6) : 0;
+  const sure = views.filter((_, i) => !doubt[i]), rest = views.filter((_, i) => doubt[i]), order = [...sure, ...rest], side = order.map((v) => edges(v.mask, v.w, v.h)), slack = rest.length ? Math.ceil(rest.length * 0.6) : 0;
   for (let j = 0; j < ny; j++) {
     const y = lo[1] + (j + 0.5) * s;
     for (let k = 0; k < nz; k++) for (let i = 0; i < nx; i++) {
@@ -19,7 +20,7 @@ function carve(views: View[], lo: number[], hi: number[], s: number, progress: (
         const v = order[n];
         const { R, t, f, k: kk, cx, cy } = v.cam, Z = R[6] * x + R[7] * y + R[8] * z + t[2]; if (Z < 1) continue;
         const a = (R[0] * x + R[1] * y + R[2] * z + t[0]) / Z, b = (R[3] * x + R[4] * y + R[5] * z + t[1]) / Z, d = f * (1 + kk * (a * a + b * b));
-        const u = Math.floor(cx + a * d), w = Math.floor(cy + b * d); if (u < 0 || w < 0 || u >= v.w || w >= v.h) continue;
+        const u = Math.floor(cx + a * d), w = Math.floor(cy + b * d); if (u < 0 || w < 0 || u >= v.w || w >= v.h) { if (beyond(u, w, v.w, v.h, side[n])) { out += n < sure.length ? 1000 : 1; if (out > slack) break; } continue; }
         seen++; if (!v.mask[u + w * v.w]) { out += n < sure.length ? 1000 : 1; if (out > slack) break; }
       }
       if (out <= slack && seen >= Math.max(3, views.length * 0.3)) full[i + k * nx + j * nx * nz] = 1;
@@ -31,10 +32,10 @@ function carve(views: View[], lo: number[], hi: number[], s: number, progress: (
 
 /** Rough shape most photos agree on: spots (as x, y, z, step) plus which photos leave each one out. */
 function rough(views: View[], s: number, allow: number, room: Room): { p: number[][]; bad: number[][] } {
-  const nx = Math.ceil((2 * room.halfW) / s), ny = Math.ceil(room.height / s), nz = Math.ceil((2 * room.halfD) / s), p: number[][] = [], miss: number[][] = [];
+  const nx = Math.ceil((2 * room.halfW) / s), ny = Math.ceil(room.height / s), nz = Math.ceil((2 * room.halfD) / s), p: number[][] = [], miss: number[][] = [], side = views.map((v) => edges(v.mask, v.w, v.h));
   for (let j = 0; j < ny; j++) for (let k = 0; k < nz; k++) for (let i = 0; i < nx; i++) {
     const at = [-room.halfW + (i + 0.5) * s, (j + 0.5) * s, -room.halfD + (k + 0.5) * s], bad: number[] = []; let seen = 0;
-    for (let q = 0; q < views.length && bad.length <= allow; q++) { const v = views[q], [u, w, z] = project(v.cam, at[0], at[1], at[2]), x = Math.floor(u), y = Math.floor(w); if (z < 1 || x < 0 || y < 0 || x >= v.w || y >= v.h) continue; seen++; if (!v.mask[x + y * v.w]) bad.push(q); }
+    for (let q = 0; q < views.length && bad.length <= allow; q++) { const v = views[q], [u, w, z] = project(v.cam, at[0], at[1], at[2]), x = Math.floor(u), y = Math.floor(w); if (z < 1) continue; if (x < 0 || y < 0 || x >= v.w || y >= v.h) { if (beyond(x, y, v.w, v.h, side[q])) bad.push(q); continue; } seen++; if (!v.mask[x + y * v.w]) bad.push(q); }
     if (bad.length <= allow && seen >= Math.max(3, views.length * 0.3)) { p.push(at); miss.push(bad); }
   }
   return { p, bad: miss };

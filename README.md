@@ -34,6 +34,8 @@ Needs Node 24 or newer.
 ## Built with
 
 three.js, fflate and jsPDF (MIT), the Rubik font (SIL Open Font License 1.1), and Google's Draco decoder in
-`public/draco` (Apache License 2.0, https://github.com/google/draco).
+`public/draco` (Apache License 2.0, https://github.com/google/draco). Outlines of scanned objects are drawn by Google's
+MediaPipe with the MagicTouch model (both Apache License 2.0). It runs on the device, and its usage reports are taken out in
+`vite.config.ts`.
 
 LEGO® is a trademark of the LEGO Group of companies, which does not sponsor, authorize or endorse this project.

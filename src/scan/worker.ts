@@ -7,7 +7,9 @@ export type ScanJob = { n: number } & (
   | { type: 'put'; id: number; read: Read }
   | { type: 'remove'; id: number }
   | { type: 'clear' }
-  | { type: 'solve' }
+  | { type: 'place' }
+  | { type: 'cut'; likes: { id: number; w: number; h: number; like: Uint8Array }[] }
+  | { type: 'solve'; again?: boolean }
   | { type: 'level'; level: number }
   | { type: 'brush'; id: number; strokes: Stroke[] }
   | { type: 'shape' });
@@ -21,7 +23,9 @@ self.onmessage = (e: MessageEvent<ScanJob>) => {
     else if (j.type === 'put') set.put(j.id, j.read);
     else if (j.type === 'remove') set.remove(j.id);
     else if (j.type === 'clear') set.clear();
-    else if (j.type === 'solve') { const r = set.solve(progress); data = { ...r, traced: set.traced() }; }
+    else if (j.type === 'solve') { const r = set.solve(progress, j.again); data = { ...r, traced: set.traced() }; }
+    else if (j.type === 'place') data = set.place(progress);
+    else if (j.type === 'cut') { const r = set.cut(j.likes, progress); data = { ...r, traced: set.traced() }; }
     else if (j.type === 'level') { set.trace(j.level); data = { traced: set.traced() }; }
     else if (j.type === 'brush') { set.brush(j.id, j.strokes); data = { traced: set.traced().filter((t) => t.id === j.id) }; }
     else data = set.shape(130, progress);
