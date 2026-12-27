@@ -16,7 +16,7 @@ import { dialog, fillRange, h, icon, slider, slideTo, toast, toggle } from './do
 import { keepFresh, neverStarted, report, useUpdate } from './fresh.ts';
 import { hero } from './hero.ts';
 import { buzz, celebrate, countTo } from './motion.ts';
-import { getLast, putLast } from './store.ts';
+import { crashes, dropScan, getLast, getScan, putLast, type SavedPhoto } from './store.ts';
 
 type Tab = 'object' | 'bricks' | 'build' | 'save';
 
@@ -73,7 +73,11 @@ export class App {
     this.root.replaceChildren(page); this.tint(getComputedStyle(document.documentElement).getPropertyValue('--hero').trim());
     const toy = SAMPLES.find((s) => s.id === 'lighthouse')!;
     this.stopHero = hero(scene, toy.id, { size: toy.size, keepThin: true, brightness: 1, saturation: 1 }, { ...this.settings, parts: PARTS.map((_, i) => i), colors: COLORS.flatMap((c, i) => (c.on ? [i] : [])) }, () => show.replaceChildren(h('img', { src: './samples/lighthouse.webp', alt: '', width: 440, height: 360 })));
-    await saved; useUpdate(); const last = await getLast();
+    await saved; useUpdate(); const last = await getLast(), film = await getScan();
+    if (film?.length && resume.isConnected) {
+      resume.append(h('button', { class: 'resume-btn', onclick: () => this.scan(film) }, h('span', {}, 'Continue your scan'), h('strong', {}, `${film.length} pictures`), icon('right')));
+      if (crashes() && !this.told) { this.told = true; const d = dialog('Your scan is safe', [h('p', {}, `The page restarted while it was working, most likely because the phone ran out of memory. Your ${film.length} pictures are saved, and so is every outline that was finished. The scan can go on from there.`), h('p', {}, 'It helps to close other apps and tabs first.'), h('div', { class: 'row' }, h('button', { class: 'btn', onclick: () => d.close() }, 'Not now'), h('button', { class: 'btn primary', onclick: () => { d.close(); this.scan(film); } }, 'Continue the scan'))]); }
+    }
     if (last && resume.isConnected) resume.append(h('button', { class: 'resume-btn', onclick: () => { try { this.useProject(openProject(last.data)); } catch (e) { toast((e as Error).message, true); } } }, h('span', {}, 'Continue where you left off'), h('strong', {}, last.name), h('small', {}, `${last.parts} parts`), icon('right')));
   }
 
@@ -90,9 +94,11 @@ export class App {
       this.use(m.mesh, m.name, m.zUp);
     } catch (e) { report(e); } finally { wait.close(); }
   }
-  private async scan() {
+  /** Until the build made from a scan is saved, the recording is kept. */
+  private scanned = false; private told = false;
+  private async scan(film?: SavedPhoto[]) {
     let ScanScreen; try { ({ ScanScreen } = await lib(() => import('../scan/screen.ts'))); } catch (e) { report(e); return; }
-    this.leave(); this.tint('#f1f4f3'); new ScanScreen(this.root, () => this.home(), (mesh) => this.use(mesh, 'Scan', false, 32), (files) => this.openFiles(files));
+    this.leave(); this.tint('#f1f4f3'); new ScanScreen(this.root, () => this.home(), (mesh) => { this.use(mesh, 'Scan', false, 32); this.scanned = true; }, (files) => this.openFiles(files), film);
   }
 
   private example(s: (typeof SAMPLES)[number], tile: HTMLElement) {
@@ -116,7 +122,7 @@ export class App {
     this.reset(); this.workspace('bricks', 'bricks');
     this.worker!.postMessage({ type: 'grid', grid: p.grid }); this.setResult(p.result); this.step = Math.min(p.stepDone, this.steps.length - 1); this.panel();
   }
-  private reset() { this.saveNow(); this.result = null; this.swaps.clear(); this.step = 0; this.marked = null; this.framed = false; }
+  private reset() { this.saveNow(); this.scanned = false; this.result = null; this.swaps.clear(); this.step = 0; this.marked = null; this.framed = false; }
 
   // ------------------------------------------------------------ workspace
 
@@ -221,7 +227,7 @@ export class App {
   /** Write a waiting save at once, for example before another model is opened. */
   private async saveNow() {
     if (!this.saveTimer) return; clearTimeout(this.saveTimer); this.saveTimer = 0;
-    if (this.result && this.grid) await putLast({ name: this.name, parts: this.result.parts.length, data: this.project() });
+    if (this.result && this.grid) { const scanned = this.scanned; if ((await putLast({ name: this.name, parts: this.result.parts.length, data: this.project() })) && scanned) { this.scanned = false; await dropScan(); } }
   }
   private project() { return saveProject({ name: this.name, settings: this.settings, perStep: this.perStep, stepDone: this.step, result: this.final(), grid: this.grid! }); }
 

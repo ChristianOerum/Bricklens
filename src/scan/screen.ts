@@ -10,6 +10,7 @@ import { Picker, facing, type Peek } from './film.ts';
 import { Cutter } from './cutter.ts';
 import { MIN_FILM, SMALL, type Ask, type Cut, type Read, type Step, type Traced } from './pipeline.ts';
 import { ACCEPT } from '../import/load.ts';
+import { crashes, dropCuts, dropScan, getCuts, putCut, putScan, risky, type SavedPhoto } from '../ui/store.ts';
 import type { ScanJob } from './worker.ts';
 
 /** Frames of a recording are kept at this size, and when there are this many, every second one goes. */
@@ -44,7 +45,7 @@ export class ScanScreen {
   private body = h('div', { class: 'scan-body' }); private nav = h('nav', { class: 'tabs', 'aria-label': 'Scan steps' });
   private back: () => void; private done: (m: SoupMesh) => void; private open: (f: File[]) => void; private page: HTMLElement;
 
-  constructor(root: HTMLElement, back: () => void, done: (m: SoupMesh) => void, open: (f: File[]) => void) {
+  constructor(root: HTMLElement, back: () => void, done: (m: SoupMesh) => void, open: (f: File[]) => void, kept?: SavedPhoto[]) {
     this.back = back; this.done = done; this.open = open;
     this.worker.onmessage = (e) => {
       const m = e.data as { type: string; n: number; data: never; message: string; step: Step; f: number; note?: string };
@@ -54,15 +55,15 @@ export class ScanScreen {
     this.worker.onerror = (e) => { if (neverStarted(e)) report(new Missing()); for (const w of this.waiting.values()) w.no(new Error('The scan stopped, probably because the device ran out of memory. Try a shorter recording.')); this.waiting.clear(); };
     this.page = h('div', { class: 'scan' },
       h('header', { class: 'top' }, h('button', { class: 'icon-btn', 'aria-label': 'Start page', onclick: () => this.leave() }, icon('home')), h('strong', {}, 'Scan an object')), this.nav, this.body);
-    root.replaceChildren(this.page); this.draw();
+    root.replaceChildren(this.page); if (kept?.length) this.resume(kept); else this.draw();
   }
   private ask<T>(job: Send, transfer: Transferable[] = []): Promise<T> {
     const n = ++this.n; return new Promise<T>((ok, no) => { this.waiting.set(n, { ok: ok as (v: never) => void, no }); this.worker.postMessage({ ...job, n }, transfer); });
   }
-  private close() { this.closed = true; this.dismiss(); this.cutter.close(); this.stopCamera(); this.stayAwake(false); this.worker.terminate(); }
+  private close() { this.closed = true; this.calm(); for (const p of this.photos) p.pic.width = 0; this.dismiss(); this.cutter.close(); this.stopCamera(); this.stayAwake(false); this.worker.terminate(); }
   private leave() {
     if (this.photos.length < 3) { this.close(); this.back(); return; }
-    const d = dialog('Leave the scan?', [h('p', {}, `Your ${this.photos.length} pictures are only kept while this page is open.`),
+    const d = dialog('Leave the scan?', [h('p', {}, this.saved ? `Your ${this.photos.length} pictures are saved on this device. You can go on with them from the start page.` : `Your ${this.photos.length} pictures are only kept while this page is open.`),
       h('div', { class: 'row' }, h('button', { class: 'btn', onclick: () => { d.close(); this.close(); this.back(); } }, 'Leave'), h('button', { class: 'btn primary', onclick: () => d.close() }, 'Keep scanning'))]);
   }
   private plan: Doing[] = []; private doing = 0; private part = 0;
@@ -155,15 +156,32 @@ export class ScanScreen {
   /** Shown while a recording is read and traced, which takes minutes on a phone. */
   private working(): Node[] {
     return [h('div', { class: 'crunch' }, this.reel, h('h2', {}, this.stage === 'check' ? 'Making the 3D shape' : 'Working on your scan'), h('div', { class: 'pace' }, h('div', { class: 'bar' }, this.bar), this.percent), this.steps, this.spoken,
-      this.stage !== 'check' && h('p', { class: 'hint' }, 'This takes a few minutes on a phone. Keep this page open.'))];
+      this.stage !== 'check' && h('p', { class: 'hint' }, this.saved ? 'This takes a few minutes on a phone. Keep this page open. Your recording is saved on this device, so you can go on if the page restarts.' : 'This takes a few minutes on a phone. Keep this page open.'))];
   }
   /** The newest pictures, side by side. */
   private reel = h('div', { class: 'reel', 'aria-hidden': 'true' });
-  private async restart() { this.photos = []; this.waitingFrames = []; this.solved = false; this.sensed = false; this.reel.replaceChildren(); this.draw(); await this.ask({ type: 'clear' }); }
+  private async restart() { this.saved = false; void dropScan(); this.photos = []; this.waitingFrames = []; this.solved = false; this.sensed = false; this.reel.replaceChildren(); this.draw(); await this.ask({ type: 'clear' }); }
   /** All kept pictures of a recording in one file, to try again later or on another device. */
   private async keep() {
     const files: Record<string, Uint8Array> = {}; for (const [i, p] of this.photos.entries()) files[`${String(i + 1).padStart(3, '0')}.jpg`] = new Uint8Array(await p.blob.arrayBuffer());
     const { zipSync } = await import('fflate').catch(() => { throw new Missing(); }); download('bricklens-scan.zip', zipSync(files, { level: 0 }), 'application/zip');
+  }
+  /** Whether the recording is saved on this device, and what to call when heavy work is over. */
+  private saved = false; private calm: () => void = () => {};
+  /** Save the recording: a phone that runs short of memory restarts the page, and then all else is gone. */
+  private async store() {
+    if (!this.saved) await dropCuts(); // of an earlier recording
+    const l = await Promise.all(this.photos.map(async (p) => ({ id: p.id, at: p.at, data: await p.blob.arrayBuffer() }))); this.saved = await putScan(l);
+  }
+  /** Go on with a saved recording. */
+  private async resume(kept: SavedPhoto[]) {
+    this.saved = true; this.stage = 'photos'; this.begin(['read', ...TRACE]);
+    for (const { id, at, data } of kept) {
+      const blob = new Blob([data], { type: 'image/jpeg' }), b = await createImageBitmap(blob).catch(() => null); if (this.closed) return; if (!b) continue; const pic = ScanScreen.scaled(b, b.width, b.height, 240); b.close();
+      this.photos.push({ id, blob, pic, at, bad: '', strokes: [] }); if (this.reel.childElementCount < 7) this.reel.append(pic); this.nextId = Math.max(this.nextId, id + 1); this.sensed ||= !!at;
+    }
+    this.waitingFrames = [...this.photos]; this.reading = this.read().finally(() => { this.reading = null; }); await this.readAll(); if (this.closed) return;
+    if (this.good().length >= MIN_FILM) this.solve(); else { this.end(); this.draw(); }
   }
   /** True once the motion sensors tell where the phone is around the object. */
   private sensed = false; private waitingFrames: Photo[] = []; private reading: Promise<void> | null = null;
@@ -190,9 +208,9 @@ export class ScanScreen {
   private async read() { this.hire(); await Promise.all(this.helpers.map((w) => this.serve(w))); }
   private async serve(w: Helper) {
     for (let p = this.waitingFrames.shift(); p && !this.closed; p = this.waitingFrames.shift()) {
-      const bmp = await createImageBitmap(p.blob), c = ScanScreen.scaled(bmp, bmp.width, bmp.height, FRAME), px = ScanScreen.pixels(c); bmp.close(); c.width = 0;
+      const px = await ScanScreen.full(p.blob);
       const r = await w.run(px).catch(() => null); if (this.closed) return; if (!r || r.feats.n < 60) { p.bad = 'Blurred or too dark'; continue; }
-      const f = r.feats; if (this.photos.includes(p)) await this.ask({ type: 'put', id: p.id, read: r }, [r.small.data.buffer, f.x.buffer, f.y.buffer, f.size.buffer, f.desc.buffer, f.bits.buffer]);
+      const f = r.feats; if (this.photos.includes(p)) await this.ask({ type: 'put', id: p.id, read: r }, [f.x.buffer, f.y.buffer, f.size.buffer, f.desc.buffer, f.bits.buffer]);
     }
   }
   private async readAll() {
@@ -215,7 +233,7 @@ export class ScanScreen {
       if (!Number.isFinite(v.duration)) await to(1e7).catch(() => {}); const end = Number.isFinite(v.duration) ? v.duration : v.currentTime; if (!(end > 3)) { this.end(); this.draw(); toast('This video is too short. Film at least half a round, about half a minute.', true); return; }
       const step = Math.max(0.1, end / 700);
       for (let t = 0; t < end - 0.05; t += step) { await to(t); if (this.closed) return; const r = picker.look(ScanScreen.peek(v, small), t * 1000); if (r.hold) ScanScreen.grab(v, held); if (r.keep && (await this.frame(held, null))) picker.step *= 2; this.tell('pick', t / end, `${this.photos.length} kept`); }
-      await this.readAll();
+      await this.store(); await this.readAll();
     } catch (e) { console.warn(e); if (this.closed) return; this.end(); this.draw(); toast('This browser cannot read the video. Record it here instead, or choose an MP4 video (on iPhone: Settings, Camera, Formats, Most Compatible).', true); return; }
     finally { v.removeAttribute('src'); v.load(); URL.revokeObjectURL(url); }
     if (this.closed) return; if (this.good().length >= MIN_FILM) { this.solve(); return; } this.end(); this.draw(); toast('Too few different views in this video. Film at least half a round, slowly.', true);
@@ -271,7 +289,7 @@ export class ScanScreen {
   }
   /** After recording: read what was kept, then go straight on to tracing if there is enough. */
   private async finish(go = true) {
-    this.stopCamera(); this.begin(go ? ['read', ...TRACE] : ['read']); await this.readAll(); if (this.closed) return;
+    this.stopCamera(); this.begin(go ? ['read', ...TRACE] : ['read']); await this.store(); await this.readAll(); if (this.closed) return;
     const n = this.good().length; if (go && n >= MIN_FILM) { this.solve(); return; } this.end(); this.draw();
     if (go) toast(n ? 'That was a little short. Record more: at least half a round.' : 'Nothing was recorded.', true);
   }
@@ -334,6 +352,9 @@ export class ScanScreen {
     const f = Math.min(1, side / Math.max(w, ht)), c = h('canvas', { width: Math.round(w * f), height: Math.round(ht * f) }), g = c.getContext('2d', { willReadFrequently: true })!; g.imageSmoothingQuality = 'high'; g.drawImage(src, 0, 0, c.width, c.height); return c;
   }
   private static pixels(c: HTMLCanvasElement): Pixels { const d = c.getContext('2d')!.getImageData(0, 0, c.width, c.height); return { w: c.width, h: c.height, data: d.data }; }
+  private static async full(blob: Blob): Promise<Pixels> { const b = await createImageBitmap(blob), c = ScanScreen.scaled(b, b.width, b.height, FRAME), px = ScanScreen.pixels(c); b.close(); c.width = 0; return px; }
+  /** Give the worker the colours of these pictures. They take 2 MB each, so it only gets them for the pictures it really uses. */
+  private async colours(ids: number[]) { for (const id of ids) { const p = this.photos.find((q) => q.id === id); if (!p || this.closed) continue; const photo = await ScanScreen.full(p.blob); await this.ask({ type: 'fill', id, photo }, [photo.data.buffer]); } }
   private remove(p: Photo) {
     this.photos = this.photos.filter((q) => q !== p); this.ask({ type: 'remove', id: p.id });
     // A recording has views to spare: go on without this one.
@@ -349,23 +370,26 @@ export class ScanScreen {
 
   private async solve() {
     if (!this.busy) this.begin(TRACE);
+    // After the page died a few times over the exact outlines, or before there was a single one, do without them.
+    const died = crashes(), had = this.saved ? await getCuts() : []; if (this.closed) return; this.calm = risky();
     try {
       type Found = { lost: number[]; around: number; traced: Traced[] };
-      const want = await this.ask<Ask[]>({ type: 'place' }); if (this.closed) return; let r: Found | null = null;
+      const { ask: want, needs } = await this.ask<{ ask: Ask[]; needs: number[] }>({ type: 'place' }); if (this.closed) return; let r: Found | null = null;
       // Exact outlines first. If that is not possible on this device, tell the object from the table by its colours.
       try {
+        if (died > 3 || (died > 1 && !had.length)) throw new Error('This device runs out of memory.');
         const pack = (l: Ask[]) => l.map(({ id, ...aim }) => ({ id, aim, blob: this.photos.find((p) => p.id === id)!.blob })), send = (type: 'check' | 'cut', likes: Cut[]) => [{ type, likes }, likes.map((l) => l.like.buffer)] as const;
-        const likes = await this.cutter.cut(pack(want), (f, n) => this.tell('apart', f * 0.85, f < 0 ? 'getting the outline tool' : `${n} ${n === 1 ? 'picture' : 'pictures'} done`)); if (this.closed) return;
+        const likes = await this.cutter.cut(pack(want), (f, n) => this.tell('apart', f * 0.85, f < 0 ? 'getting the outline tool' : `${n} ${n === 1 ? 'picture' : 'pictures'} done`), had, (c) => { if (this.saved) void putCut(c); }); if (this.closed) return;
         // Pictures that miss a part are outlined once more before anything is made of them.
         let more = likes; for (const at of [0.85, 0.95]) {
           const odd = await this.ask<Ask[]>(...send('check', more)); if (this.closed) return; more = await this.cutter.again(pack(odd), (f, n) => this.tell('apart', at + (at > 0.9 ? 0.05 : 0.1) * Math.max(0, f), `improving ${Math.min(n + 1, odd.length)} of ${odd.length}`)); if (this.closed) return; if (!more.length) break;
         }
-        this.cutter.end(); await this.ask<Ask[]>(...send('check', more)); r = await this.ask<Found>(...send('cut', []));
+        this.cutter.end(); await this.ask<Ask[]>(...send('check', more)); await this.colours(needs); if (this.closed) return; r = await this.ask<Found>(...send('cut', []));
       } catch (e) { this.cutter.end(); console.warn('Exact outlines are not available:', e); }
-      if (this.closed) return; r ??= await this.ask<Found>({ type: 'solve', again: true }); if (this.closed) return;
+      if (this.closed) return; if (!r) { await this.colours(needs); if (this.closed) return; r = await this.ask<Found>({ type: 'solve', again: true }); } if (this.closed) return;
       this.take(r.traced); await this.enlarge(); if (this.closed) return; for (const p of this.photos) if (r.lost.includes(p.id)) p.bad = 'Could not be placed';
-      this.solved = true; this.around = r.around; this.end(); this.go('check');
-    } catch (e) { this.end(); if (this.closed) return; this.draw(); {
+      this.calm(); this.solved = true; this.around = r.around; this.end(); this.go('check');
+    } catch (e) { this.calm(); this.end(); if (this.closed) return; this.draw(); {
       const d = dialog('This recording did not work', [h('p', {}, (e as Error).message), h('p', {}, 'Your pictures are still here. Record more to add to them, or save them to look into what went wrong. They are only saved on this device.'),
         h('div', { class: 'row' }, h('button', { class: 'btn', onclick: () => this.keep().catch(report) }, 'Save the pictures'), h('button', { class: 'btn primary', onclick: () => d.close() }, 'Back to recording'))]);
     } }

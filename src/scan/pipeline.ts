@@ -26,7 +26,7 @@ export interface Ask extends Aim { id: number }
 /** An outline from the tool. `sure`: how well it agrees with what is known of the object, up to 1. */
 export interface Cut { id: number; w: number; h: number; like: Uint8Array; sure?: number }
 
-/** What one frame of a recording gives. Frames do not depend on each other, so several helpers can work on them at the same time. */
+/** What one frame of a recording gives. `small` may come without its colours, to save memory: `fill` brings them when they are needed. Frames do not depend on each other, so several helpers can work on them at the same time. */
 export interface Read { w: number; h: number; feats: Features; small: Pixels }
 export function readFrame(photo: Pixels): Read { const p = shrink(photo, DETAIL); return { w: p.w, h: p.h, feats: features(p), small: shrink(photo, SMALL) }; }
 
@@ -59,6 +59,10 @@ export class ScanSet {
 
   /** Add a frame. Frames may arrive in any order; their numbers tell the right one. */
   put(id: number, { w, h, feats, small }: Read) { this.items.push({ id, shot: { w, h }, small, feats, strokes: [], cam: null, like: null, mask: null }); this.items.sort((a, b) => a.id - b.id); }
+  /** The colours of one frame. */
+  fill(id: number, photo: Pixels) { const i = this.items.find((q) => q.id === id); if (i) i.small = shrink(photo, SMALL); }
+  /** The frames whose colours the next steps may need, once the cameras are known. */
+  needs(): number[] { return spread(this.flat!.cams, TRACED).map((i) => this.items[i].id); }
   remove(id: number) { this.items = this.items.filter((i) => i.id !== id); }
   clear() { this.items = []; }
 
