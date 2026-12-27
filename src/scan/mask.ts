@@ -29,6 +29,14 @@ export const beyond = (u: number, v: number, w: number, h: number, [l, r, t, b]:
 export interface Stroke { x: number; y: number; r: number; add: boolean }
 /** Turn the likelihood into a clean outline, then apply the user's brush. `hint` marks where other photos see the object. */
 export function outline(like: Uint8Array, w: number, h: number, level: number, strokes: Stroke[] = [], hint?: Uint8Array): Uint8Array {
+  // Exact outlines leave most of the picture empty: work on the part around the object only.
+  const gap = Math.max(3, Math.round(Math.max(w, h) / 190)), rim = 3 * gap + 6; let l = w, r = -1, t = h, b = -1; for (let y = 0, i = 0; y < h; y++) for (let x = 0; x < w; x++, i++) if (like[i] > 8) { if (x < l) l = x; if (x > r) r = x; if (y < t) t = y; b = y; }
+  for (const s of strokes) if (s.add) { l = Math.min(l, s.x - s.r); r = Math.max(r, s.x + s.r); t = Math.min(t, s.y - s.r); b = Math.max(b, s.y + s.r); }
+  if (r < l) return new Uint8Array(w * h); l = Math.max(0, Math.floor(l) - rim); t = Math.max(0, Math.floor(t) - rim); r = Math.min(w, Math.ceil(r) + rim + 1); b = Math.min(h, Math.ceil(b) + rim + 1); const W = r - l, H = b - t;
+  const cut = (a: Uint8Array) => { const o = new Uint8Array(W * H); for (let y = 0; y < H; y++) o.set(a.subarray((y + t) * w + l, (y + t) * w + r), y * W); return o; };
+  const part = clean(cut(like), W, H, level, gap, strokes.map((s) => ({ ...s, x: s.x - l, y: s.y - t })), hint && cut(hint)), out = new Uint8Array(w * h); for (let y = 0; y < H; y++) out.set(part.subarray(y * W, (y + 1) * W), (y + t) * w + l); return out;
+}
+function clean(like: Uint8Array, w: number, h: number, level: number, gap: number, strokes: Stroke[], hint?: Uint8Array): Uint8Array {
   // Small blur, threshold, close gaps, keep the main shape, fill its holes.
   const b = blur(like, w, h, 1), cut = 235 - level * 2.1, m = new Uint8Array(w * h);
   for (let i = 0; i < m.length; i++) m[i] = b[i] > cut ? 1 : 0;
@@ -37,7 +45,7 @@ export function outline(like: Uint8Array, w: number, h: number, level: number, s
     const more = new Uint8Array(m.length); for (let i = 0; i < m.length; i++) more[i] = !m[i] && hint[i] && b[i] > cut * 0.5 ? 1 : 0;
     const core = morph(morph(more, w, h, 1, false), w, h, 2, true); for (let i = 0; i < m.length; i++) if (more[i] && core[i]) m[i] = 1;
   }
-  const gap = Math.max(3, Math.round(Math.max(w, h) / 190)); let r = morph(morph(m, w, h, gap, true), w, h, gap, false);
+  let r = morph(morph(m, w, h, gap, true), w, h, gap, false);
   r = morph(morph(r, w, h, 1, false), w, h, 1, true);
   const { id, size } = regions(r, w, h, 1), big = size.length ? size.indexOf(Math.max(...size)) : -1;
   for (let i = 0; i < r.length; i++) if (r[i] && (id[i] < 0 || size[id[i]] < size[big] * 0.12)) r[i] = 0;

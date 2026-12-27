@@ -1,4 +1,4 @@
-import { ScanSet, readFrame, type Read, type Tell } from './pipeline.ts';
+import { ScanSet, readFrame, type Cut, type Read, type Tell } from './pipeline.ts';
 import type { Pixels } from './pixels.ts';
 import type { Stroke } from './mask.ts';
 
@@ -8,7 +8,8 @@ export type ScanJob = { n: number } & (
   | { type: 'remove'; id: number }
   | { type: 'clear' }
   | { type: 'place' }
-  | { type: 'cut'; likes: { id: number; w: number; h: number; like: Uint8Array }[] }
+  | { type: 'check'; likes: Cut[] }
+  | { type: 'cut'; likes: Cut[] }
   | { type: 'solve'; again?: boolean }
   | { type: 'level'; level: number }
   | { type: 'brush'; id: number; strokes: Stroke[] }
@@ -25,6 +26,7 @@ self.onmessage = (e: MessageEvent<ScanJob>) => {
     else if (j.type === 'clear') set.clear();
     else if (j.type === 'solve') { const r = set.solve(progress, j.again); data = { ...r, traced: set.traced() }; }
     else if (j.type === 'place') data = set.place(progress);
+    else if (j.type === 'check') data = set.check(j.likes);
     else if (j.type === 'cut') { const r = set.cut(j.likes, progress); data = { ...r, traced: set.traced() }; }
     else if (j.type === 'level') { set.trace(j.level); data = { traced: set.traced() }; }
     else if (j.type === 'brush') { set.brush(j.id, j.strokes); data = { traced: set.traced().filter((t) => t.id === j.id) }; }

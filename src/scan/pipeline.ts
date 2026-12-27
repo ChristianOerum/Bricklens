@@ -1,7 +1,9 @@
 import type { SoupMesh } from '../engine/types.ts';
+import { aims, fits, onObject, type Aim } from './aim.ts';
+import { WRONG, blame } from './blame.ts';
 import { buildShape, expected, reach, suspects, type View } from './carve.ts';
 import { features, type Features } from './features.ts';
-import { evened, fitRoom, settle, takeApart, type Light } from './free.ts';
+import { evened, fitRoom, settle, takeApart, type Light, type Spot } from './free.ts';
 import { outline, type Stroke } from './mask.ts';
 import { solveMotion } from './motion.ts';
 import { shrink, type Pixels } from './pixels.ts';
@@ -15,10 +17,14 @@ const DETAIL = 1024;
 /** Fewest frames of a recording, and how many of them are traced: more views hardly add anything. */
 export const MIN_FILM = 10;
 const TRACED = 32;
-/** With exact outlines fewer views are enough. */
-const CUT = 16;
-/** A picture to outline, with points on the object as shares of its width and height. */
-export interface Ask { id: number; points: [number, number][] }
+/** Exact outlines take long: this many are made in any case, and up to so many when there is time. */
+export const CUT = 16, CUT_MOST = 32;
+/** An outline that agrees less than this with the known details of the object is not used, as long as this many others are left. */
+const POOR = 0.93, KEEP = 10;
+/** A picture to outline, and where the object is in it. */
+export interface Ask extends Aim { id: number }
+/** An outline from the tool. `sure`: how well it agrees with what is known of the object, up to 1. */
+export interface Cut { id: number; w: number; h: number; like: Uint8Array; sure?: number }
 
 /** What one frame of a recording gives. Frames do not depend on each other, so several helpers can work on them at the same time. */
 export interface Read { w: number; h: number; feats: Features; small: Pixels }
@@ -30,11 +36,11 @@ export type Tell = (step: Step, f: number, note?: string) => void;
 export interface Traced { id: number; w: number; h: number; mask: Uint8Array; doubt: boolean }
 interface Item { id: number; shot: { w: number; h: number }; small: Pixels; feats: Features; gain?: Light; strokes: Stroke[]; cam: Camera | null; like: Uint8Array | null; hint?: Uint8Array; mask: Uint8Array | null }
 
-/** Pick cameras that look at the object from directions as different as possible. */
+/** Pick cameras that look at the object from directions as different as possible, the most different ones first. */
 function spread(cams: (Camera | null)[], n: number): number[] {
   const all = cams.flatMap((c, i) => { if (!c) return []; const [x, y, z] = centre(c), l = Math.hypot(x, y, z) || 1; return [{ i, d: [x / l, y / l, z / l], far: Infinity }]; }), out: number[] = [];
   while (out.length < n) { const next = all.reduce((a, b) => (b.far > a.far ? b : a), all[0]); if (!next || next.far === 0) break; out.push(next.i); for (const o of all) o.far = o === next ? 0 : Math.min(o.far, Math.acos(Math.max(-1, Math.min(1, o.d[0] * next.d[0] + o.d[1] * next.d[1] + o.d[2] * next.d[2])))); }
-  return out.sort((a, b) => a - b);
+  return out;
 }
 /** How far the expected outline must move, in pixels, to cover the traced one best. */
 function nudge(mask: Uint8Array, hint: Uint8Array, w: number, h: number): [number, number] {
@@ -56,29 +62,53 @@ export class ScanSet {
   remove(id: number) { this.items = this.items.filter((i) => i.id !== id); }
   clear() { this.items = []; }
 
-  private flat: { cams: (Camera | null)[]; room: Room; mid: number; error: number } | null = null;
-  /** Work out all camera positions. Returns the pictures that show the object best, with points on it: first step of a scan with exact outlines. */
+  private flat: { cams: (Camera | null)[]; room: Room; mid: number; error: number; on: Spot[]; spots: Spot[] } | null = null;
+  private got: Cut[] = []; private asked = new Set<number>();
+  /** Work out all camera positions. Returns the pictures to outline, the most useful ones first, with points on the object: first step of a scan with exact outlines. */
   place(progress: Tell = () => {}): Ask[] {
     const use = this.items;
     const m = solveMotion(use.map(({ shot: { w, h }, feats }) => ({ w, h, group: 'film', feats })), progress), n = m.cams.filter(Boolean).length;
     if (n < 6 || n < Math.min(12, use.length * 0.3) || m.error > 2.5) throw new Error(`Only ${n} of ${use.length} pictures from the recording could be linked to each other. Walk slowly and steadily all the way around, keep some of the table and the room in view, and do not move the object. In a dim room, switch on the light.`);
     const flat = settle(m, use.map((i) => i.shot), use.map((i) => i.feats)); if (!flat) throw new Error('No table surface was found. Put the object on something flat, with some things around it, and keep the table in view.');
-    this.flat = { ...flat, error: m.error };
-    // From the table up through the middle: an object may have parts in different colours.
-    return spread(flat.cams, CUT).map((i) => { const c = flat.cams[i]!, { w, h } = use[i].shot; return { id: use[i].id, points: [1, 0.55, 0.2].map((k): [number, number] => { const [u, v] = project(c, 0, flat.mid * k, 0); return [u / w, v / h]; }).filter(([x, y]) => x > 0.02 && y > 0.02 && x < 0.98 && y < 0.98) }; }).filter((a) => a.points.length);
+    const on = onObject(flat.spots, flat.room, flat.mid), pick = spread(flat.cams, CUT_MOST), aim = aims(on, flat.spots, flat.cams.map((c, i) => (pick.includes(i) ? c : null)), use.map((i) => i.shot)); this.flat = { cams: flat.cams, room: flat.room, mid: flat.mid, error: m.error, on, spots: flat.spots }; this.got = []; this.asked.clear();
+    // An object without any details is hopefully all of one kind: point at its middle, from the table up.
+    return pick.map((i): Ask => { const c = flat.cams[i]!, { w, h } = use[i].shot; return { id: use[i].id, ...aim[i], points: aim[i].points.length > 2 ? aim[i].points : [1, 0.55, 0.2].map((k): [number, number] => { const [u, v] = project(c, 0, flat.mid * k, 0); return [u / w, v / h]; }).filter(([x, y]) => x > 0.02 && y > 0.02 && x < 0.98 && y < 0.98) }; }).filter((a) => a.points.length);
   }
   private told(around: number) { return { lost: this.items.filter((_, i) => !this.flat!.cams[i]).map((i) => i.id), error: this.flat!.error, around }; }
-  /** Second step: the outlines that were asked for. */
-  cut(likes: { id: number; w: number; h: number; like: Uint8Array }[], progress: Tell = () => {}): { lost: number[]; error: number; around: number } {
-    const flat = this.flat!, on = likes.flatMap((l) => { const i = this.items.findIndex((q) => q.id === l.id), it = this.items[i], cam = flat.cams[i]; return it && cam && l.w === it.small.w && l.h === it.small.h ? [{ it, like: l.like, cam: resized(cam, l.w / it.shot.w) }] : []; });
-    const part = on.length >= 6 ? fitRoom(on.map((o) => o.it.small), on.map((o) => o.cam), on.map((o) => o.like), flat.room) : null; if (!part) throw new Error('The outlines do not agree with each other.');
+  /** The outlines that can be used, with their picture and camera. */
+  private fit(l: Cut[]) { const flat = this.flat!; return l.flatMap((l) => { const i = this.items.findIndex((q) => q.id === l.id), it = this.items[i], cam = flat.cams[i]; return it && cam && l.w === it.small.w && l.h === it.small.h ? [{ l, i, it, like: l.like, cam: resized(cam, l.w / it.shot.w) }] : []; }); }
+  /**
+   * Second step: compare the outlines with each other. Returns the pictures whose outline is wrong according to the
+   * others, to be made once more with better points. This also works for plain objects without any details. After that,
+   * call it again with the new outlines: what is wrong with one may only show when others are right.
+   */
+  check(more: Cut[], most = 8): Ask[] {
+    this.take(more); const flat = this.flat!, on = this.fit(this.got).slice(0, 32); if (on.length < 6) return []; const { wrong, inside } = blame(on.map((o) => ({ w: o.l.w, h: o.l.h, like: o.like, cam: o.cam })), flat.room);
+    on.forEach((o, k) => { o.l.sure = wrong[k] < WRONG ? 1 : 0.9 - Math.min(0.9, wrong[k]); }); const bad = on.map((o, k) => ({ ...o, wrong: wrong[k] })).filter((o) => o.wrong >= WRONG);
+    // When most differ, the shape they make together is not worth much.
+    if (inside.length < 40 || bad.length > on.length * 0.6) return [];
+    const aim = aims(inside.map((p) => ({ p, seen: [] })), flat.spots, flat.cams.map((c, i) => (bad.some((o) => o.i === i) ? c : null)), this.items.map((i) => i.shot));
+    return bad.filter((o) => !this.asked.has(o.l.id) && aim[o.i].points.length > 2).sort((a, b) => b.wrong - a.wrong).slice(0, most).map((o): Ask => {
+      const a = aim[o.i], { w, h } = o.l, side = (k: 0 | 1, m: number) => { const v = a.on.map((q) => q[k] * m); return Math.max(...v) - Math.min(...v); }, size = Math.hypot(side(0, w), side(1, h)); this.asked.add(o.l.id);
+      // What is far from everything the others show is not the object.
+      for (let y = 0.02; y < 1; y += 0.04) for (let x = 0.02; x < 1; x += 0.04) if (!a.on.some((q) => Math.hypot((q[0] - x) * w, (q[1] - y) * h) < size * 0.2)) a.off.push([x, y]);
+      a.near = (0.04 * size) / Math.max(w, h); o.l.sure = Math.min(o.l.sure!, fits(o.like, w, h, a).sure); return { id: o.l.id, ...a };
+    });
+  }
+  /** Keep the better outline of each picture. */
+  private take(more: Cut[]) { for (const m of more) { const i = this.got.findIndex((l) => l.id === m.id); if (i < 0) this.got.push(m); else if ((m.sure ?? 1) >= (this.got[i].sure ?? 1)) this.got[i] = m; } }
+  /** Last step: make the final outlines from those checked before and the ones that were made again. */
+  cut(more: Cut[], progress: Tell = () => {}): { lost: number[]; error: number; around: number } {
+    // Pictures to spare: leave out those that missed a part of the object, or took something else along.
+    this.take(more); const flat = this.flat!, rank = this.got.slice().sort((a, b) => (b.sure ?? 1) - (a.sure ?? 1)), likes = rank.filter((l, i) => i < KEEP || (l.sure ?? 1) >= POOR).sort((a, b) => a.id - b.id), on = this.fit(likes);
+    const part = on.length >= 6 ? fitRoom(on.map((o) => o.it.small), on.map((o) => o.cam), on.map((o) => o.like), flat.room, flat.on.map((s) => s.p)) : null; if (!part) throw new Error('The outlines do not agree with each other.');
     for (const i of this.items) { i.cam = null; i.like = null; i.mask = null; i.hint = undefined; } on.forEach(({ it }, k) => { it.cam = part.cams[k]; it.like = part.likes[k]; it.gain = part.gain[k]; }); this.room = part.room; this.aligned = false;
     this.trace(this.level, progress); return this.told(reach(part.cams).around);
   }
   /** Work out all camera positions, then trace the frames that show the object best by colour. Returns the frames that could not be placed, and how many degrees around the object the others reach. */
   solve(progress: Tell = () => {}, again = false): { lost: number[]; error: number; around: number } {
     if (!again || !this.flat) this.place(progress); const use = this.items, flat = this.flat!;
-    const pick = spread(flat.cams, TRACED), on = pick.map((i) => use[i]), part = takeApart(on.map((i) => i.small), pick.map((i) => resized(flat.cams[i]!, use[i].small.w / use[i].shot.w)), flat.room, (f, note) => progress('apart', f, note));
+    const pick = spread(flat.cams, TRACED).sort((a, b) => a - b), on = pick.map((i) => use[i]), part = takeApart(on.map((i) => i.small), pick.map((i) => resized(flat.cams[i]!, use[i].small.w / use[i].shot.w)), flat.room, (f, note) => progress('apart', f, note));
     if (!part) throw new Error('The object could not be told from its surroundings. Leave some space around it, and avoid a table in the same colours as the object.');
     for (const i of use) { i.cam = null; i.like = null; i.mask = null; i.hint = undefined; } on.forEach((i, k) => { i.cam = part.cams[k]; i.like = part.likes[k]; i.gain = part.gain[k]; }); this.room = part.room; this.aligned = false;
     this.trace(this.level, progress);

@@ -8,7 +8,7 @@ import { Missing } from '../lib.ts';
 import { neverStarted, report } from '../ui/fresh.ts';
 import { Picker, facing, type Peek } from './film.ts';
 import { Cutter } from './cutter.ts';
-import { MIN_FILM, SMALL, type Ask, type Read, type Step, type Traced } from './pipeline.ts';
+import { MIN_FILM, SMALL, type Ask, type Cut, type Read, type Step, type Traced } from './pipeline.ts';
 import { ACCEPT } from '../import/load.ts';
 import type { ScanJob } from './worker.ts';
 
@@ -29,7 +29,7 @@ type Photo = { id: number; blob: Blob; pic: HTMLCanvasElement; at: Spot | null; 
 type Helper = { run: (px: Pixels) => Promise<Read>; end: () => void };
 /** What happens after recording, with its usual share of the time. */
 const STEPS: Record<Step | 'pick' | 'read', [string, number]> = {
-  pick: ['Choosing sharp pictures', 60], read: ['Finding details to follow', 12], compare: ['Comparing the pictures', 18], place: ['Working out where you stood', 60], apart: ['Separating the object from the table', 60], trace: ['Tracing its outline', 6],
+  pick: ['Choosing sharp pictures', 60], read: ['Finding details to follow', 12], compare: ['Comparing the pictures', 18], place: ['Working out where you stood', 60], apart: ['Separating the object from the table', 120], trace: ['Tracing its outline', 6],
   carve: ['Carving the shape', 5], colour: ['Adding the colours', 5],
 };
 type Doing = keyof typeof STEPS;
@@ -308,7 +308,7 @@ export class ScanScreen {
     const seen = this.newest; this.newest = Math.max(seen, ...this.photos.map((p) => p.id));
     return h('ul', { class: 'shots' }, ...this.photos.filter((p) => p.traced).map((p, i) => {
       const t = h('canvas', { width: 280, height: 210, 'aria-hidden': 'true' }); this.paint(t, p, true);
-      const note = p.bad || (p.traced?.doubt ? 'Check the outline' : '');
+      const note = p.bad || (p.traced?.doubt ? 'Counts less' : '');
       return h('li', { class: `${note ? 'bad' : ''}${p.id > seen ? ' just' : ''}`, style: `--i:${Math.max(0, p.id - seen - 1)}` }, open && p.traced ? h('button', { class: 'shot', 'aria-label': `Picture ${i + 1}: correct the outline`, onclick: () => open(p) }, t) : t, h('span', {}, note || `Picture ${i + 1}`),
         h('button', { class: 'icon-btn', 'aria-label': `Remove picture ${i + 1}`, disabled: this.busy, onclick: () => remove(p) }, icon('close')));
     }));
@@ -353,7 +353,15 @@ export class ScanScreen {
       type Found = { lost: number[]; around: number; traced: Traced[] };
       const want = await this.ask<Ask[]>({ type: 'place' }); if (this.closed) return; let r: Found | null = null;
       // Exact outlines first. If that is not possible on this device, tell the object from the table by its colours.
-      try { const likes = await this.cutter.cut(want.map((w) => ({ ...w, blob: this.photos.find((p) => p.id === w.id)!.blob })), (n) => this.tell('apart', n / want.length, n < 0 ? 'getting the outline tool' : `${n} of ${want.length} pictures`)); if (this.closed) return; r = await this.ask<Found>({ type: 'cut', likes }, likes.map((l) => l.like.buffer)); } catch (e) { console.warn('Exact outlines are not available:', e); }
+      try {
+        const pack = (l: Ask[]) => l.map(({ id, ...aim }) => ({ id, aim, blob: this.photos.find((p) => p.id === id)!.blob })), send = (type: 'check' | 'cut', likes: Cut[]) => [{ type, likes }, likes.map((l) => l.like.buffer)] as const;
+        const likes = await this.cutter.cut(pack(want), (f, n) => this.tell('apart', f * 0.85, f < 0 ? 'getting the outline tool' : `${n} ${n === 1 ? 'picture' : 'pictures'} done`)); if (this.closed) return;
+        // Pictures that miss a part are outlined once more before anything is made of them.
+        let more = likes; for (const at of [0.85, 0.95]) {
+          const odd = await this.ask<Ask[]>(...send('check', more)); if (this.closed) return; more = await this.cutter.again(pack(odd), (f, n) => this.tell('apart', at + (at > 0.9 ? 0.05 : 0.1) * Math.max(0, f), `improving ${Math.min(n + 1, odd.length)} of ${odd.length}`)); if (this.closed) return; if (!more.length) break;
+        }
+        this.cutter.end(); await this.ask<Ask[]>(...send('check', more)); r = await this.ask<Found>(...send('cut', []));
+      } catch (e) { this.cutter.end(); console.warn('Exact outlines are not available:', e); }
       if (this.closed) return; r ??= await this.ask<Found>({ type: 'solve', again: true }); if (this.closed) return;
       this.take(r.traced); await this.enlarge(); if (this.closed) return; for (const p of this.photos) if (r.lost.includes(p.id)) p.bad = 'Could not be placed';
       this.solved = true; this.around = r.around; this.end(); this.go('check');
@@ -368,18 +376,19 @@ export class ScanScreen {
   private around = 360;
   private take(list: Traced[]) { for (const t of list) { const p = this.photos.find((q) => q.id === t.id); if (p) p.traced = t; } }
   private check(): Node[] {
-    const odd = this.photos.filter((p) => p.traced?.doubt).length, part = Math.round(this.around / 10) * 10;
+    const seen = this.photos.filter((p) => p.traced), odd = seen.filter((p) => p.traced!.doubt).length, many = odd > seen.length / 3, part = Math.round(this.around / 10) * 10;
     return [
       h('h2', {}, 'Check the outlines'),
-      h('p', {}, 'The bright area should cover the whole object and nothing else. Open a picture to correct it with a brush, or remove it.'),
+      h('p', {}, 'The bright area should cover the whole object and nothing else. If it looks right, go on. Otherwise open a picture to correct it with a brush, or remove it.'),
+      h('button', { class: 'btn primary wide', disabled: this.busy, onclick: () => this.make() }, 'Make the 3D shape'),
+      h('p', { class: 'hint' }, `The app followed the camera through ${this.good().length} pictures and outlined the ${seen.length} that show the most different sides. More would hardly change the shape.`),
       part < 300 && h('div', { class: 'note' }, icon('film'), h('span', {}, `You filmed about ${part}° around it. ${part < 150 ? 'That is little: how deep the object is, and everything behind it, is a guess. Half a round or more gives a much better shape.' : part < 200 ? 'The shape of the back follows from the outlines, but its colours are a guess.' : 'The colours of the side you did not film are a guess.'}`)),
-      odd > 0 && h('div', { class: 'warn' }, icon('warn'), h('span', {}, `${odd} ${odd === 1 ? 'outline does' : 'outlines do'} not agree with the others. Correct or remove ${odd === 1 ? 'it' : 'them'} for the best result.`)),
+      odd > 0 && h('div', { class: many ? 'warn' : 'note' }, icon(many ? 'warn' : 'check'), h('span', {}, many ? `${odd} of ${seen.length} outlines differ from the others, so parts of the object may be missing. Correct them with the brush, or record again with more light and more free space around the object.` : `${odd} ${odd === 1 ? 'outline differs' : 'outlines differ'} from the others and ${odd === 1 ? 'counts' : 'count'} less in the shape. You do not have to do anything.`)),
       slider({ label: 'How much counts as object', min: 5, max: 95, step: 5, value: this.level, show: (v) => (v < 40 ? 'Less' : v > 60 ? 'More' : 'Normal'), change: async (v) => {
         this.level = v; this.body.classList.add('waiting'); const r = await this.ask<{ traced: Traced[] }>({ type: 'level', level: v }).catch((e: Error) => { toast(e.message, true); return null; });
         this.body.classList.remove('waiting'); if (r && this.stage === 'check') { this.take(r.traced); this.draw(); }
       } }),
       this.grid((p) => this.remove(p), (p) => this.edit(p)),
-      h('button', { class: 'btn primary wide', disabled: this.busy, onclick: () => this.make() }, 'Make the 3D shape'),
     ].filter((n): n is HTMLElement => !!n);
   }
   private edit(p: Photo) {

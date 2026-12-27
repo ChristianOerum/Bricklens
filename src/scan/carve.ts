@@ -8,10 +8,10 @@ export interface View { cam: Camera; w: number; h: number; mask: Uint8Array; pho
 interface Volume { nx: number; ny: number; nz: number; s: number; o: number[]; full: Uint8Array }
 
 /** Keep the points that fall inside the outline in (almost) every photo. */
-function carve(views: View[], lo: number[], hi: number[], s: number, progress: (f: number) => void, doubt: Uint8Array): Volume {
+function carve(views: View[], lo: number[], hi: number[], s: number, progress: (f: number) => void, doubt: Uint8Array, loose = 0.6): Volume {
   const nx = Math.max(1, Math.ceil((hi[0] - lo[0]) / s)), ny = Math.max(1, Math.ceil((hi[1] - lo[1]) / s)), nz = Math.max(1, Math.ceil((hi[2] - lo[2]) / s));
   const full = new Uint8Array(nx * ny * nz);
-  const sure = views.filter((_, i) => !doubt[i]), rest = views.filter((_, i) => doubt[i]), order = [...sure, ...rest], side = order.map((v) => edges(v.mask, v.w, v.h)), slack = rest.length ? Math.ceil(rest.length * 0.6) : 0;
+  const sure = views.filter((_, i) => !doubt[i]), rest = views.filter((_, i) => doubt[i]), order = [...sure, ...rest], side = order.map((v) => edges(v.mask, v.w, v.h)), slack = rest.length ? Math.ceil(rest.length * loose) : 0;
   for (let j = 0; j < ny; j++) {
     const y = lo[1] + (j + 0.5) * s;
     for (let k = 0; k < nz; k++) for (let i = 0; i < nx; i++) {
@@ -67,12 +67,14 @@ export function expected(views: View[], room = ROOM): Uint8Array[] {
 
 export function buildShape(views: View[], detail = 120, progress: (step: 'carve' | 'colour', f: number) => void = () => {}, doubt = suspects(views), room = ROOM): SoupMesh {
   const lo = [-room.halfW, 0, -room.halfD], hi = [room.halfW, room.height, room.halfD], c = Math.max(3.2, room.halfW / 40);
-  const block = carve(views, lo, hi, c, (f) => progress('carve', f * 0.2), doubt);
+  let loose = 0.6, block = carve(views, lo, hi, c, (f) => progress('carve', f * 0.2), doubt);
+  // One wrong outline that nobody noticed can carve everything away. Then let all of them vote, and none decide alone.
+  for (const l of [0.12, 0.25, 0.4]) if (!block.full.includes(1)) { loose = l; doubt = new Uint8Array(views.length).fill(1); block = carve(views, lo, hi, c, () => {}, doubt, loose); }
   const a = [1e9, 1e9, 1e9], b = [-1, -1, -1];
   for (let j = 0, q = 0; j < block.ny; j++) for (let k = 0; k < block.nz; k++) for (let i = 0; i < block.nx; i++, q++) if (block.full[q]) [i, j, k].forEach((v, x) => { a[x] = Math.min(a[x], v); b[x] = Math.max(b[x], v); });
   if (b[0] < 0) throw new Error('No shape was left after combining the pictures. Check the outlines: each should cover the whole object.');
   const L = a.map((v, x) => Math.max(lo[x], lo[x] + (v - 1.5) * c)), H = b.map((v, x) => Math.min(hi[x], lo[x] + (v + 2.5) * c)), s = Math.max(0.35, Math.max(...H.map((v, x) => v - L[x])) / detail);
-  const v = carve(views, L, H, s, (f) => progress('carve', 0.2 + f * 0.8), doubt);
+  const v = carve(views, L, H, s, (f) => progress('carve', 0.2 + f * 0.8), doubt, loose);
   round(v, views); largest(v);
   return skin(v, views, (f) => progress('colour', f));
 }

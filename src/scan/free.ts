@@ -63,8 +63,10 @@ function upwards(on: Camera[]): number[] {
   for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) A[i * 3 + j] = on.reduce((s, c) => s + c.R[i] * c.R[j], 0) + on.length * 0.02 * ((i === j ? 1.001 : 0) - tops[i] * tops[j]);
   let up = tops; for (let k = 0; k < 12; k++) { const x = cholesky(A.slice(), Float64Array.from(up), 3); if (!x) return tops; up = unit([...x]); } return dot(up, tops) < 0 ? up.map((v) => -v) : up;
 }
+/** A detail with a known place in space, and where in which pictures it was seen. */
+export interface Spot { p: number[]; seen: [picture: number, u: number, v: number][] }
 /** Find the table and what the photos look at, then turn everything so the table is flat at height 0. */
-export function settle(m: Motion, side: { w: number; h: number }[], feats: Features[]): { cams: (Camera | null)[]; room: Room; /** Height of the point that the pictures look at. */ mid: number } | null {
+export function settle(m: Motion, side: { w: number; h: number }[], feats: Features[]): { cams: (Camera | null)[]; room: Room; /** Height of the point that the pictures look at. */ mid: number; spots: Spot[] } | null {
   const on = m.cams.filter((c): c is Camera => !!c), C = on.map(centre), A = new Float64Array(9), b = new Float64Array(3);
   on.forEach((c, q) => { const d = c.R.slice(6, 9); for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) { const v = (i === j ? 1 : 0) - d[i] * d[j]; A[i * 3 + j] += v; b[i] += v * C[q][j]; } });
   const look = cholesky(A, b, 3); if (!look) return null; const aim = [...look], dist = C.map((c) => Math.hypot(...c.map((v, i) => v - aim[i]))).sort((p, q) => p - q)[C.length >> 1];
@@ -92,7 +94,8 @@ export function settle(m: Motion, side: { w: number; h: number }[], feats: Featu
   const cams = m.cams.map((c) => c && { ...c, R: [0, 1, 2].flatMap((r) => B.map((e) => dot(c.R.slice(r * 3, r * 3 + 3), e))), t: c.t.map((v, r) => f * (v + dot(c.R.slice(r * 3, r * 3 + 3), o))) });
   // Room for the object: what stays in view in a usual photo.
   const half = m.cams.flatMap((c, i) => (c ? [Math.min(side[i].w, side[i].h) / 2 / c.f] : [])).sort((p, q) => p - q)[on.length >> 1] * FAR, wide = Math.min(170, half * 0.8);
-  return { cams, mid: h * f, room: { halfW: wide, halfD: wide, height: Math.max(80, h * f + half * 0.95) } };
+  const spots = m.spots.map(({ p, seen }): Spot => { const e = p.map((v, i) => v - o[i]); return { p: B.map((b) => f * dot(b, e)), seen: seen.map(([c, i]) => [c, feats[c].x[i], feats[c].y[i]]) }; });
+  return { cams, spots, mid: h * f, room: { halfW: wide, halfD: wide, height: Math.max(80, h * f + half * 0.95) } };
 }
 
 /** How a photo must be brightened to match the others: per colour, and changing smoothly over the photo. All as logarithms. */
@@ -192,7 +195,9 @@ function agree(shots: Shot[], likes: Uint8Array[], room: Room, loose = 0.22, sid
   const p: number[][] = []; for (let i = 0; i < full.length; i++) if (best && id[i] === best) p.push([(i % nx + 0.5) * s - room.halfW, (((i / L) | 0) + 0.5) * s, ((((i % L) / nx) | 0) + 0.5) * s - room.halfD]); return { p, s };
 }
 /** The part of a photo where the given spots appear, with a margin of `more` steps. */
-function cover({ cam, photo: { w, h } }: Shot, { p, s }: { p: number[][]; s: number }, more: number): Uint8Array {
+function cover({ cam, photo: { w, h } }: Shot, { p, s }: { p: number[][]; s: number }, more: number, K = 1): Uint8Array {
+  // Good enough for a wide margin, and much faster: find it on a smaller copy.
+  if (K > 1) { const W = Math.ceil(w / K), H = Math.ceil(h / K), c = cover({ cam: resized(cam, 1 / K), photo: { w: W, h: H, data: new Uint8ClampedArray() } }, { p, s }, more), o = new Uint8Array(w * h); for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) o[x + y * w] = c[Math.floor(x / K) + Math.floor(y / K) * W]; return o; }
   const m = new Uint8Array(w * h); for (const [x, y, z] of p) { const [u, v, d] = project(cam, x, y, z); if (d < 1) continue; const r = (cam.f * s * (0.5 + more)) / d; for (let b = Math.max(0, Math.floor(v - r)); b <= Math.min(h - 1, v + r); b++) m.fill(1, b * w + Math.max(0, Math.floor(u - r)), b * w + Math.max(0, Math.min(w, Math.ceil(u + r)))); } return m;
 }
 
@@ -217,16 +222,16 @@ export function takeApart(photos: Pixels[], cams: Camera[], room: Room, progress
   }
   return { cams: shots.map((s) => s.cam), room, likes, gain };
 }
-/** Find the object in 3D from outlines that are already known, and move the middle of the room to it. */
-export function fitRoom(photos: Pixels[], cams: Camera[], likes: Uint8Array[], room: Room): Apart | null {
+/** Find the object in 3D from outlines that are already known, and move the middle of the room to it. `sure` are places that belong to the object in any case. */
+export function fitRoom(photos: Pixels[], cams: Camera[], likes: Uint8Array[], room: Room, sure: number[][] = []): Apart | null {
   let shots: Shot[] = photos.map((photo, i) => ({ photo, cam: cams[i] })); const side = photos.map((p, q) => edges(likes[q], p.w, p.h, 127)); room = { halfW: room.halfW * 1.5, halfD: room.halfD * 1.5, height: room.height * 1.3 }; let last = { p: [] as number[][], s: 1 };
   for (let round = 0; round < 2; round++) {
-    let found = agree(shots, likes, room, 0.25, side); if (found.p.length < 8) found = agree(shots, likes, room, 0.4, side); if (found.p.length < 8) return null;
+    let found = agree(shots, likes, room, 0.25, side); if (found.p.length < 8) found = agree(shots, likes, room, 0.4, side); if (found.p.length < 8) return null; found.p.push(...sure);
     const lo = [0, 1, 2].map((a) => found.p.reduce((m, v) => Math.min(m, v[a]), 1e9)), hi = [0, 1, 2].map((a) => found.p.reduce((m, v) => Math.max(m, v[a]), -1e9)), o = [(lo[0] + hi[0]) / 2, 0, (lo[2] + hi[2]) / 2], pad = found.s * 3;
-    room = { halfW: (hi[0] - lo[0]) / 2 + pad, halfD: (hi[2] - lo[2]) / 2 + pad, height: hi[1] + pad }; shots = shots.map((s) => ({ ...s, cam: { ...s.cam, t: s.cam.t.map((v, r) => v + s.cam.R[r * 3] * o[0] + s.cam.R[r * 3 + 2] * o[2]) } })); last = { s: found.s, p: found.p.map(([x, y, z]) => [x - o[0], y, z - o[2]]) };
+    room = { halfW: (hi[0] - lo[0]) / 2 + pad, halfD: (hi[2] - lo[2]) / 2 + pad, height: hi[1] + pad }; shots = shots.map((s) => ({ ...s, cam: { ...s.cam, t: s.cam.t.map((v, r) => v + s.cam.R[r * 3] * o[0] + s.cam.R[r * 3 + 2] * o[2]) } })); last = { s: found.s, p: found.p.map(([x, y, z]) => [x - o[0], y, z - o[2]]) }; sure = sure.map(([x, y, z]) => [x - o[0], y, z - o[2]]);
   }
   // An outline that ran over into something else is cut back to where the others see the object.
-  likes = likes.map((l, q) => { const near = cover(shots[q], last, 3); return l.map((v, i) => (near[i] ? v : 0)); });
+  likes = likes.map((l, q) => { const near = cover(shots[q], last, 3, 4); return l.map((v, i) => (near[i] ? v : 0)); });
   const small = shots.map((s, i): Shot => { const photo = shrink(s.photo, Math.round(Math.max(s.photo.w, s.photo.h) / 2)), k = s.photo.w / photo.w, mask = new Uint8Array(photo.w * photo.h); for (let y = 0; y < photo.h; y++) for (let x = 0; x < photo.w; x++) mask[x + y * photo.w] = likes[i][Math.min(s.photo.w - 1, Math.floor(x * k)) + Math.min(s.photo.h - 1, Math.floor(y * k)) * s.photo.w] > 60 ? 1 : 0; return { photo, cam: resized(s.cam, 1 / k), mask }; });
   return { cams: shots.map((s) => s.cam), room, likes, gain: clearTable(small, room).gain };
 }
